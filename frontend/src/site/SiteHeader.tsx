@@ -8,17 +8,17 @@ const LINKS = [
   { label: 'Home', to: '/' },
   { label: 'Verify', to: '/verify' },
   { label: 'Register', to: '/register' },
-  { label: 'About', to: '/#about' },
+  { label: 'About', to: '/about' },
 ]
 
 export default function SiteHeader() {
-  const { pathname, hash } = useLocation()
+  const { pathname } = useLocation()
   const [open, setOpen] = useState(false)
 
   // close the phone menu after going to another page
-  useEffect(() => setOpen(false), [pathname, hash])
+  useEffect(() => setOpen(false), [pathname])
 
-  const isCurrent = (to: string) => (to.includes('#') ? pathname === '/' && hash === `#${to.split('#')[1]}` : pathname === to && !hash)
+  const isCurrent = (to: string) => pathname === to
 
   return (
     <header className={`site-header${open ? ' open' : ''}`}>

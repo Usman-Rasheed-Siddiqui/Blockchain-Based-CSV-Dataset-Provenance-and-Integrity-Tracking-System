@@ -1,11 +1,10 @@
 import { Link } from 'react-router'
 import AutoVideo from '../site/AutoVideo'
 import { ABOUT_VIDEO, HERO_VIDEO } from '../site/config'
-import Shell from '../site/Shell'
 
 export default function Home() {
   return (
-    <Shell>
+    <>
       {/* ============ HERO ============ */}
       <section className="hero">
         <AutoVideo className="hero-video" sources={HERO_VIDEO} />
@@ -40,8 +39,8 @@ export default function Home() {
             file and see whether it is the original, which rows were changed, and how the dataset evolved across
             versions. Open, verifiable and free of middlemen.
           </p>
-          <Link className="btn btn-accent" to="/register">
-            Register a dataset
+          <Link className="btn btn-accent" to="/about">
+            Learn more
             <span className="btn-line" />
           </Link>
         </div>
@@ -51,6 +50,6 @@ export default function Home() {
           <div className="about-tint" />
         </div>
       </section>
-    </Shell>
+    </>
   )
 }

@@ -2,7 +2,6 @@ import { useRef, useState, type DragEvent } from 'react'
 import { Link } from 'react-router'
 import { CHAIN } from '../chain/config'
 import { hashFile, short, verifyOnChain, type VerifyResult } from '../chain/registry'
-import Shell from '../site/Shell'
 import { useToast } from '../site/Toast'
 
 type Status = 'idle' | 'working' | 'done' | 'error'
@@ -85,7 +84,7 @@ export default function Verify() {
   const d = result?.dataset
 
   return (
-    <Shell>
+    <>
       <section className="page-hero">
         <h1 className="page-h1">
           Verify
@@ -201,6 +200,6 @@ export default function Verify() {
           </div>
         )}
       </section>
-    </Shell>
+    </>
   )
 }
