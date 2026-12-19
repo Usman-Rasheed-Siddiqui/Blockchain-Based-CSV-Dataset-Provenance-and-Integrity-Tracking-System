@@ -1,0 +1,73 @@
+{
+  "_format": "hh3-sol-build-info-1",
+  "id": "solc-0_8_39-aa26995e4117f1e7a5fb017847db6075e5826616",
+  "solcVersion": "0.8.39",
+  "solcLongVersion": "0.8.39+commit.ce47f2c8",
+  "compilerType": "solc",
+  "toolVersions": {
+    "hardhat": "3.25.0"
+  },
+  "userSourceNameMap": {
+    "contracts/DatasetRegistry.sol": "project/contracts/DatasetRegistry.sol"
+  },
+  "input": {
+    "language": "Solidity",
+    "settings": {
+      "evmVersion": "osaka",
+      "optimizer": {
+        "enabled": true,
+        "runs": 200
+      },
+      "outputSelection": {
+        "*": {
+          "": [
+            "ast"
+          ],
+          "*": [
+            "abi",
+            "evm.bytecode.linkReferences",
+            "evm.bytecode.object",
+            "evm.bytecode.opcodes",
+            "evm.bytecode.sourceMap",
+            "evm.deployedBytecode.immutableReferences",
+            "evm.deployedBytecode.linkReferences",
+            "evm.deployedBytecode.object",
+            "evm.deployedBytecode.opcodes",
+            "evm.deployedBytecode.sourceMap",
+            "evm.methodIdentifiers"
+          ]
+        }
+      },
+      "remappings": []
+    },
+    "sources": {
+      "project/contracts/core/DatasetStorage.sol": {
+        "content": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\n/// @title DatasetStorage\n/// @notice The \"parent\" contract. It holds the data that every other module\n///         shares: the Dataset struct, the mapping, and the onlyOwner modifier.\nabstract contract DatasetStorage {\n\n    // One record for every registered CSV file.\n    struct Dataset {\n        address owner;        // who registered it (address(0) means \"not registered\")\n        uint64 registeredAt;  // time of registration\n        uint64 revokedAt;     // 0 = still active, otherwise the time it was revoked\n        bytes32 parentHash;   // hash of the previous version (0 = original file)\n        bytes32 merkleRoot;   // fingerprint of all the rows (see RowVerification)\n        uint32 rowCount;      // number of rows in the CSV\n        string name;\n        string description;\n        string manifestURI;   // link to the off-chain list of row hashes\n        string revokeReason;\n    }\n\n    // The values the user sends when registering a dataset.\n    struct RegisterInput {\n        bytes32 datasetHash;\n        bytes32 parentHash;\n        bytes32 merkleRoot;\n        uint32 rowCount;\n        string name;\n        string description;\n        string manifestURI;\n    }\n\n    // file hash => its record\n    // \"internal\" means: this contract and the contracts that inherit it can use it.\n    mapping(bytes32 => Dataset) internal datasets;\n\n    function _exists(bytes32 _datasetHash) internal view returns (bool) {\n        return datasets[_datasetHash].owner != address(0);\n    }\n\n    modifier onlyOwner(bytes32 _datasetHash) {\n        require(_exists(_datasetHash), \"Dataset not registered\");\n        require(datasets[_datasetHash].owner == msg.sender, \"Only owner\");\n        _;\n    }\n}\n"
+      },
+      "project/contracts/DatasetRegistry.sol": {
+        "content": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport {DatasetRegistration} from \"./modules/DatasetRegistration.sol\";\nimport {DatasetLineage} from \"./modules/DatasetLineage.sol\";\nimport {DatasetRevocation} from \"./modules/DatasetRevocation.sol\";\nimport {DatasetOwnership} from \"./modules/DatasetOwnership.sol\";\nimport {RowVerification} from \"./modules/RowVerification.sol\";\n\n/// @title DatasetRegistry\n/// @notice The contract we deploy. It has no code of its own: it just inherits\n///         all the modules, so each feature lives in its own file.\ncontract DatasetRegistry is\n    DatasetRegistration,\n    DatasetLineage,\n    DatasetRevocation,\n    DatasetOwnership,\n    RowVerification\n{\n}\n"
+      },
+      "project/contracts/libraries/MerkleLib.sol": {
+        "content": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\n/// @title MerkleLib\n/// @notice Checks a Merkle proof. The idea: start from one row's hash, combine\n///         it step by step with the \"sibling\" hashes in the proof, and see\n///         whether you end up at the stored root.\nlibrary MerkleLib {\n\n    function verify(\n        bytes32[] calldata _proof,\n        bytes32 _root,\n        bytes32 _leaf\n    )\n        internal\n        pure\n        returns (bool)\n    {\n        bytes32 current = _leaf;\n\n        for (uint256 i = 0; i < _proof.length; i++) {\n            bytes32 sibling = _proof[i];\n\n            // Always hash the smaller value first, so the order never matters.\n            if (current <= sibling) {\n                current = keccak256(abi.encodePacked(current, sibling));\n            } else {\n                current = keccak256(abi.encodePacked(sibling, current));\n            }\n        }\n\n        return current == _root;\n    }\n}\n"
+      },
+      "project/contracts/libraries/ValidationLib.sol": {
+        "content": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\n/// @title ValidationLib\n/// @notice Small reusable checks, like MathLibrary in the course notes.\nlibrary ValidationLib {\n\n    // true if the hash is all zeros (nothing was provided)\n    function isEmptyHash(bytes32 _hash) internal pure returns (bool) {\n        return _hash == bytes32(0);\n    }\n\n    // true if the text has no characters\n    function isEmptyText(string calldata _text) internal pure returns (bool) {\n        return bytes(_text).length == 0;\n    }\n}\n"
+      },
+      "project/contracts/modules/DatasetLineage.sol": {
+        "content": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport {DatasetStorage} from \"../core/DatasetStorage.sol\";\n\n/// @title DatasetLineage\n/// @notice Version history. Every dataset can point to its parent (the older\n///         version), so we can walk backwards: v3 -> v2 -> v1.\nabstract contract DatasetLineage is DatasetStorage {\n\n    // Returns [this dataset, its parent, its grandparent, ...]\n    // _maxDepth stops the list from growing too long.\n    function getLineage(bytes32 _datasetHash, uint256 _maxDepth)\n        external\n        view\n        returns (bytes32[] memory)\n    {\n        require(_exists(_datasetHash), \"Dataset not registered\");\n\n        // Step 1: count how many versions there are.\n        uint256 depth = 1;\n        bytes32 current = _datasetHash;\n\n        while (depth < _maxDepth) {\n            current = datasets[current].parentHash;\n            if (current == bytes32(0)) {\n                break;\n            }\n            depth++;\n        }\n\n        // Step 2: fill the list.\n        bytes32[] memory chain = new bytes32[](depth);\n        current = _datasetHash;\n\n        for (uint256 i = 0; i < depth; i++) {\n            chain[i] = current;\n            current = datasets[current].parentHash;\n        }\n\n        return chain;\n    }\n}\n"
+      },
+      "project/contracts/modules/DatasetOwnership.sol": {
+        "content": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport {DatasetStorage} from \"../core/DatasetStorage.sol\";\n\n/// @title DatasetOwnership\n/// @notice The owner can hand a dataset record over to another address.\nabstract contract DatasetOwnership is DatasetStorage {\n\n    event OwnershipTransferred(\n        bytes32 indexed datasetHash,\n        address indexed from,\n        address indexed to\n    );\n\n    function transferOwnership(bytes32 _datasetHash, address _newOwner)\n        external\n        onlyOwner(_datasetHash)\n    {\n        require(_newOwner != address(0), \"New owner is the zero address\");\n\n        address previousOwner = datasets[_datasetHash].owner;\n        datasets[_datasetHash].owner = _newOwner;\n\n        emit OwnershipTransferred(_datasetHash, previousOwner, _newOwner);\n    }\n}\n"
+      },
+      "project/contracts/modules/DatasetRegistration.sol": {
+        "content": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport {DatasetStorage} from \"../core/DatasetStorage.sol\";\nimport {ValidationLib} from \"../libraries/ValidationLib.sol\";\n\n/// @title DatasetRegistration\n/// @notice Save a dataset's hash on the blockchain, and look it up later.\nabstract contract DatasetRegistration is DatasetStorage {\n\n    event DatasetRegistered(\n        bytes32 indexed datasetHash,\n        address indexed owner,\n        bytes32 indexed parentHash,\n        string name,\n        bytes32 merkleRoot,\n        uint32 rowCount\n    );\n\n    function registerDataset(RegisterInput calldata _input) external {\n        require(!ValidationLib.isEmptyHash(_input.datasetHash), \"Hash is empty\");\n        require(!ValidationLib.isEmptyText(_input.name), \"Name is empty\");\n        require(!_exists(_input.datasetHash), \"Dataset already registered\");\n\n        // A new version must point to a parent that really exists.\n        if (!ValidationLib.isEmptyHash(_input.parentHash)) {\n            require(_exists(_input.parentHash), \"Parent dataset not registered\");\n        }\n\n        datasets[_input.datasetHash] = Dataset({\n            owner: msg.sender,\n            registeredAt: uint64(block.timestamp),\n            revokedAt: 0,\n            parentHash: _input.parentHash,\n            merkleRoot: _input.merkleRoot,\n            rowCount: _input.rowCount,\n            name: _input.name,\n            description: _input.description,\n            manifestURI: _input.manifestURI,\n            revokeReason: \"\"\n        });\n\n        emit DatasetRegistered(\n            _input.datasetHash,\n            msg.sender,\n            _input.parentHash,\n            _input.name,\n            _input.merkleRoot,\n            _input.rowCount\n        );\n    }\n\n    function isRegistered(bytes32 _datasetHash) external view returns (bool) {\n        return _exists(_datasetHash);\n    }\n\n    // The main function the website calls to check an uploaded file.\n    // exists   = false  -> this exact file was never registered (or it was changed)\n    // revoked  = true   -> the owner has withdrawn this dataset\n    function verifyDataset(bytes32 _datasetHash)\n        external\n        view\n        returns (bool exists, bool revoked, Dataset memory dataset)\n    {\n        dataset = datasets[_datasetHash];\n        exists = dataset.owner != address(0);\n        revoked = dataset.revokedAt != 0;\n    }\n}\n"
+      },
+      "project/contracts/modules/DatasetRevocation.sol": {
+        "content": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport {DatasetStorage} from \"../core/DatasetStorage.sol\";\n\n/// @title DatasetRevocation\n/// @notice The owner can withdraw a dataset (for example, if it had errors).\n///         The record is NOT deleted, it is only marked as revoked, so the\n///         history stays on the blockchain.\nabstract contract DatasetRevocation is DatasetStorage {\n\n    event DatasetRevoked(\n        bytes32 indexed datasetHash,\n        address indexed by,\n        string reason\n    );\n\n    function revokeDataset(bytes32 _datasetHash, string calldata _reason)\n        external\n        onlyOwner(_datasetHash)\n    {\n        require(datasets[_datasetHash].revokedAt == 0, \"Already revoked\");\n\n        datasets[_datasetHash].revokedAt = uint64(block.timestamp);\n        datasets[_datasetHash].revokeReason = _reason;\n\n        emit DatasetRevoked(_datasetHash, msg.sender, _reason);\n    }\n}\n"
+      },
+      "project/contracts/modules/RowVerification.sol": {
+        "content": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport {DatasetStorage} from \"../core/DatasetStorage.sol\";\nimport {MerkleLib} from \"../libraries/MerkleLib.sol\";\n\n/// @title RowVerification\n/// @notice Checks ONE row of a CSV against the fingerprint (merkleRoot) that was\n///         saved when the dataset was registered.\nabstract contract RowVerification is DatasetStorage {\n\n    // _leaf  = the hash of the row we want to check\n    // _proof = the short list of hashes that links this row to the root\n    // Returns true if the row really belongs to the registered dataset.\n    function verifyRow(\n        bytes32 _datasetHash,\n        bytes32 _leaf,\n        bytes32[] calldata _proof\n    )\n        external\n        view\n        returns (bool)\n    {\n        bytes32 root = datasets[_datasetHash].merkleRoot;\n\n        if (root == bytes32(0)) {\n            return false;\n        }\n\n        return MerkleLib.verify(_proof, root, _leaf);\n    }\n}\n"
+      }
+    }
+  }
+}
