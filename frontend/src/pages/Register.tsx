@@ -1,16 +1,8 @@
-import { useEffect, useRef, useState, type DragEvent } from 'react'
-import { Link } from 'react-router'
-import {
-  checkDataset,
-  myDatasets,
-  registerDataset,
-  type CheckResult,
-  type DatasetSummary,
-  type MyDataset,
-  type Registered,
-} from '../api/datasets'
-import { errorMessage } from '../api/client'
 import axios from 'axios'
+import { useRef, useState, type DragEvent } from 'react'
+import { Link } from 'react-router'
+import { errorMessage } from '../api/client'
+import { checkDataset, registerDataset, type CheckResult, type Registered } from '../api/datasets'
 import { short } from '../chain/registry'
 import Copy from '../site/Copy'
 import { niceDate } from '../site/format'
@@ -19,39 +11,31 @@ import { useToast } from '../site/Toast'
 
 const MAX_NAME = 120
 const MAX_DESCRIPTION = 1000
+const HASH = /^0x[0-9a-fA-F]{64}$/
 
-// The dataset this file will be registered as a new version of.
-type Parent = { file_hash: string; name: string }
+// Two different things a researcher can do here:
+//   new      -> a dataset nobody has registered before
+//   version  -> an updated version of a registered dataset (needs the original's hash)
+type Mode = 'new' | 'version'
 
 export default function Register() {
   const toast = useToast()
   const input = useRef<HTMLInputElement>(null)
   const latest = useRef(0) // to ignore answers to out-of-date checks
 
+  const [mode, setMode] = useState<Mode>('new')
+  const [originalHash, setOriginalHash] = useState('')
   const [dragging, setDragging] = useState(false)
   const [file, setFile] = useState<File | null>(null)
   const [check, setCheck] = useState<CheckResult | null>(null)
   const [checking, setChecking] = useState(false)
-  const [problem, setProblem] = useState('') // why the file cannot be used at all
-  const [parent, setParent] = useState<Parent | null>(null)
+  const [problem, setProblem] = useState('') // why the file or the hash cannot be used
   const [name, setName] = useState('')
   const [nameTouched, setNameTouched] = useState(false)
   const [description, setDescription] = useState('')
-  const [mine, setMine] = useState<MyDataset[]>([])
   const [busy, setBusy] = useState(false)
   const [commitError, setCommitError] = useState('')
   const [done, setDone] = useState<Registered | null>(null)
-
-  // my own datasets, for the "is this a new version of one of mine?" list
-  useEffect(() => {
-    let cancelled = false
-    myDatasets()
-      .then(list => !cancelled && setMine(list.filter(d => d.status === 'active')))
-      .catch(() => {})
-    return () => {
-      cancelled = true
-    }
-  }, [done])
 
   async function runCheck(next: File, parentHash?: string) {
     const id = ++latest.current
@@ -71,18 +55,43 @@ export default function Register() {
     }
   }
 
+  // Look at the file for the chosen mode. In "version" mode that needs a full hash first.
+  function analyse(next: File | null, nextMode: Mode, hash: string) {
+    if (!next) return
+    if (nextMode === 'new') return void runCheck(next)
+    if (HASH.test(hash)) return void runCheck(next, hash)
+    latest.current++ // forget any check still on its way
+    setCheck(null)
+    setChecking(false)
+    setProblem('')
+  }
+
   function chooseFile(next: File) {
     setFile(next)
     setCheck(null)
-    setParent(null)
     setDone(null)
     if (!nameTouched) setName(next.name.replace(/\.csv$/i, '').replace(/[_-]+/g, ' ').trim().slice(0, MAX_NAME))
-    void runCheck(next)
+    analyse(next, mode, originalHash)
   }
 
-  function chooseParent(next: Parent | null) {
-    setParent(next)
-    if (file) void runCheck(file, next?.file_hash)
+  function chooseMode(next: Mode) {
+    if (next === mode) return
+    setMode(next)
+    setCommitError('')
+    analyse(file, next, originalHash)
+  }
+
+  function changeHash(value: string) {
+    const hash = value.trim()
+    setOriginalHash(hash)
+    analyse(file, 'version', hash)
+  }
+
+  // "This file is really a version of that dataset": jump to version mode with its original's hash
+  function useOriginal(hash: string) {
+    setMode('version')
+    setOriginalHash(hash)
+    analyse(file, 'version', hash)
   }
 
   function onDrop(e: DragEvent) {
@@ -93,18 +102,22 @@ export default function Register() {
   }
 
   async function commit() {
-    if (!file || !check?.can_register || !name.trim() || busy) return
+    if (!file || !canSlide || busy) return
     setBusy(true)
     setCommitError('')
     try {
-      const dataset = await registerDataset(file, { name: name.trim(), description: description.trim(), parentHash: parent?.file_hash })
+      const dataset = await registerDataset(file, {
+        name: name.trim(),
+        description: description.trim(),
+        parentHash: mode === 'version' ? originalHash : undefined,
+      })
       setDone(dataset)
-      toast('Dataset registered')
+      toast(dataset.version ? 'Version registered' : 'Dataset registered')
     } catch (e) {
       if (axios.isAxiosError(e) && e.response?.status === 409) {
         // someone registered it first, or the file turned out to need a version: look again
         setCommitError(String(e.response.data?.detail ?? 'This file cannot be registered as it is.'))
-        void runCheck(file, parent?.file_hash)
+        analyse(file, mode, originalHash)
       } else {
         setCommitError(errorMessage(e, 'Could not register the dataset.'))
       }
@@ -117,7 +130,8 @@ export default function Register() {
     latest.current++
     setFile(null)
     setCheck(null)
-    setParent(null)
+    setMode('new')
+    setOriginalHash('')
     setName('')
     setNameTouched(false)
     setDescription('')
@@ -126,14 +140,15 @@ export default function Register() {
     setCommitError('')
   }
 
-  const ownVersionValue = parent && mine.some(d => d.file_hash === parent.file_hash) ? parent.file_hash : ''
-  const canSlide = Boolean(file && check?.can_register && name.trim())
+  const wanted = mode === 'version' ? 'version' : 'new'
+  const canSlide = Boolean(file && check?.can_register && check.status === wanted && name.trim())
+  const hashLooksWrong = mode === 'version' && originalHash !== '' && !HASH.test(originalHash)
 
   return (
     <section className="page-hero register">
       <h1 className="page-h1">
         Register
-        <span className="step">a dataset</span>
+        <span className="step">{mode === 'version' ? 'a version' : 'a dataset'}</span>
       </h1>
       <p className="page-p">
         Choose your CSV. We work out its fingerprint, check it against the datasets already registered, and save the
@@ -142,10 +157,10 @@ export default function Register() {
 
       {done ? (
         <div className="result good" role="status">
-          <h2>Registered</h2>
+          <h2>{done.version ? `Registered as version ${done.version}` : 'Registered'}</h2>
           <p>
             “{done.name}” is now on the blockchain
-            {done.parent_id ? ' as a new version' : ''}. Anyone can verify this exact file from now on.
+            {done.version ? ` as version ${done.version}` : ''}. Anyone can verify this exact file from now on.
           </p>
           <dl className="facts">
             <dt>File hash</dt>
@@ -171,6 +186,52 @@ export default function Register() {
         </div>
       ) : (
         <>
+          <div className="mode-switch" role="group" aria-label="What do you want to register?">
+            <button
+              type="button"
+              className={`mode${mode === 'new' ? ' on' : ''}`}
+              aria-pressed={mode === 'new'}
+              onClick={() => chooseMode('new')}
+            >
+              <strong>Register a new dataset</strong>
+              <small>A dataset that is not registered yet</small>
+            </button>
+            <button
+              type="button"
+              className={`mode${mode === 'version' ? ' on' : ''}`}
+              aria-pressed={mode === 'version'}
+              onClick={() => chooseMode('version')}
+            >
+              <strong>Register a version</strong>
+              <small>An update of a dataset that is already registered</small>
+            </button>
+          </div>
+
+          {mode === 'version' && (
+            <label className="field original-field">
+              <span>Hash of the original dataset (v1)</span>
+              <input
+                type="text"
+                value={originalHash}
+                placeholder="0x…"
+                spellCheck={false}
+                autoComplete="off"
+                aria-invalid={hashLooksWrong}
+                onChange={e => changeHash(e.target.value)}
+              />
+              {hashLooksWrong ? (
+                <small className="field-error">
+                  A file hash starts with 0x followed by 64 letters and numbers. Check that you copied all of it.
+                </small>
+              ) : (
+                <small>
+                  Paste the file hash of the first version. You can copy it from the version history on the Verify page,
+                  or from your profile if it is your own dataset.
+                </small>
+              )}
+            </label>
+          )}
+
           <div
             className={`dropzone${dragging ? ' drag' : ''}`}
             role="button"
@@ -197,26 +258,29 @@ export default function Register() {
             />
             <strong>{checking ? 'Checking…' : file?.name || 'Drop a CSV file here'}</strong>
             <span>
-              {checking ? 'Fingerprinting and comparing with registered datasets' : file ? 'or click to choose another' : 'or click to choose a file'}
+              {checking
+                ? 'Fingerprinting and comparing with registered datasets'
+                : file
+                  ? 'or click to choose another'
+                  : 'or click to choose a file'}
             </span>
           </div>
 
           {problem && (
             <div className="result bad" role="alert">
-              <h2>Cannot use this file</h2>
+              <h2>Cannot continue</h2>
               <p>{problem}</p>
             </div>
           )}
 
-          {check && !checking && <CheckCard check={check} onPickMatch={m => chooseParent({ file_hash: m.file_hash, name: m.name })} />}
+          {mode === 'version' && file && !HASH.test(originalHash) && !problem && (
+            <p className="field-hint wait-hint">Paste the hash of the original dataset above to continue.</p>
+          )}
 
-          {file && check?.can_register && (
-            <form
-              className="register-form"
-              onSubmit={e => {
-                e.preventDefault()
-              }}
-            >
+          {check && !checking && <CheckCard check={check} mode={mode} onUseOriginal={useOriginal} />}
+
+          {file && check?.status === wanted && (
+            <form className="register-form" onSubmit={e => e.preventDefault()}>
               <label className="field">
                 <span>Name</span>
                 <input
@@ -240,32 +304,12 @@ export default function Register() {
                   value={description}
                   maxLength={MAX_DESCRIPTION}
                   rows={3}
-                  placeholder="What is in this dataset, where it came from…"
+                  placeholder={
+                    mode === 'version' ? 'What changed in this version…' : 'What is in this dataset, where it came from…'
+                  }
                   onChange={e => setDescription(e.target.value)}
                 />
               </label>
-
-              {mine.length > 0 && check.status !== 'duplicate' && (
-                <label className="field">
-                  <span>
-                    Is this a new version of one of your datasets? <em>(optional)</em>
-                  </span>
-                  <select
-                    value={ownVersionValue}
-                    onChange={e => {
-                      const chosen = mine.find(d => d.file_hash === e.target.value)
-                      chooseParent(chosen ? { file_hash: chosen.file_hash, name: chosen.name } : null)
-                    }}
-                  >
-                    <option value="">No, this is a new dataset</option>
-                    {mine.map(d => (
-                      <option key={d.id} value={d.file_hash}>
-                        Yes, a new version of “{d.name}”
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
 
               {commitError && (
                 <p className="auth-error" role="alert">
@@ -274,7 +318,7 @@ export default function Register() {
               )}
 
               <SlideToCommit
-                label="Slide to register"
+                label={mode === 'version' ? 'Slide to register version' : 'Slide to register'}
                 busyLabel="Writing to the blockchain…"
                 disabled={!canSlide}
                 busy={busy}
@@ -290,7 +334,15 @@ export default function Register() {
 }
 
 // The box that says what will happen to the chosen file.
-function CheckCard({ check, onPickMatch }: { check: CheckResult; onPickMatch: (match: DatasetSummary) => void }) {
+function CheckCard({
+  check,
+  mode,
+  onUseOriginal,
+}: {
+  check: CheckResult
+  mode: Mode
+  onUseOriginal: (originalHash: string) => void
+}) {
   const facts = (
     <dl className="facts">
       <dt>File hash</dt>
@@ -302,6 +354,7 @@ function CheckCard({ check, onPickMatch }: { check: CheckResult; onPickMatch: (m
       <dd>{check.row_count}</dd>
     </dl>
   )
+  const by = (d: { mine: boolean; owner_name: string }) => (d.mine ? 'by you' : `by ${d.owner_name}`)
 
   if (check.status === 'duplicate' && check.existing) {
     return (
@@ -320,33 +373,48 @@ function CheckCard({ check, onPickMatch }: { check: CheckResult; onPickMatch: (m
     )
   }
 
-  if (check.status === 'version_required' && check.match) {
+  // too close to an existing dataset to be registered the way the researcher chose
+  if (check.status === 'version_required' && check.match && check.original) {
     const m = check.match
+    const o = check.original
     return (
       <div className="result warn" role="status">
-        <h2>This has to be a new version</h2>
+        <h2>This looks like a version</h2>
         <p>
-          {m.percent}% of this file’s rows are the same as “{m.name}” {m.mine ? 'by you' : `by ${m.owner_name}`}. A file
-          that similar cannot be registered as a separate dataset. Register it as a new version instead.
-          {!m.mine && ' The owner will be notified.'}
+          {m.percent}% of this file’s rows are the same as “{m.name}” ({m.version ? `version ${m.version}, ` : ''}
+          {by(m)}).{' '}
+          {mode === 'new'
+            ? 'A file that similar cannot be registered as a new dataset. '
+            : 'It does not belong to the dataset whose hash you gave. '}
+          Register it as a version of “{o.name}” ({by(o)}) instead.
         </p>
         {facts}
-        <button type="button" className="btn btn-dark" onClick={() => onPickMatch(m)}>
-          Register as a new version of “{m.name}”
+        <dl className="facts">
+          <dt>Original (v1)</dt>
+          <dd title={o.file_hash}>
+            {short(o.file_hash, 14, 10)}
+            <Copy value={o.file_hash} label="original hash" />
+          </dd>
+        </dl>
+        <button type="button" className="btn btn-dark" onClick={() => onUseOriginal(o.file_hash)}>
+          Register it as a version of “{o.name}”
         </button>
       </div>
     )
   }
 
-  if (check.status === 'version' && check.parent) {
+  if (check.status === 'version' && check.parent && check.original) {
     const p = check.parent
+    const o = check.original
+    // the owner of the version it is based on, and the owner of the original, are told (never you)
+    const told = [...new Set([p, o].filter(d => !d.mine).map(d => d.owner_name))]
     return (
       <div className="result good" role="status">
-        <h2>Ready: a new version</h2>
+        <h2>Ready: version {check.next_version}</h2>
         <p>
-          This will be registered as a new version of “{p.name}” {p.mine ? 'by you' : `by ${p.owner_name}`}
-          {p.percent !== undefined ? ` (${p.percent}% of the rows are shared)` : ''}.
-          {!p.mine && ' The owner will be notified.'}
+          This will be registered as version {check.next_version} of “{o.name}” ({by(o)}). It is based on version{' '}
+          {p.version}, “{p.name}” ({by(p)}){p.percent !== undefined ? `, with ${p.percent}% of the rows in common` : ''}.
+          {told.length > 0 && ` ${told.join(' and ')} will be notified.`}
         </p>
         {facts}
       </div>
@@ -356,7 +424,9 @@ function CheckCard({ check, onPickMatch }: { check: CheckResult; onPickMatch: (m
   return (
     <div className="result good" role="status">
       <h2>Ready: a new dataset</h2>
-      <p>This file does not match any registered dataset closely, so it will be registered as a new, independent dataset.</p>
+      <p>
+        This file does not closely match any registered dataset, so it will be registered as a new, independent dataset.
+      </p>
       {facts}
     </div>
   )

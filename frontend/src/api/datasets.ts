@@ -11,12 +11,15 @@ export interface DatasetSummary {
   mine: boolean
   registered_at: string
   percent?: number // how much of the uploaded file's rows it shares
+  version?: number // v1, v2, ... inside its version family
 }
 
 // What would happen if this file were registered?
 //   new               -> it is an independent dataset
-//   version           -> it will be a new version of `parent`
-//   version_required  -> too similar to `match`: it MUST be a version of that dataset
+//   version           -> it will be a new version. `original` is v1 of the family and
+//                        `parent` is the version it is closest to (it is based on that one)
+//   version_required  -> too similar to `match`: it MUST be a version. `original` is v1
+//                        of the matching family
 //   duplicate         -> this exact file is already registered (`existing`)
 export type CheckStatus = 'new' | 'version' | 'version_required' | 'duplicate'
 
@@ -28,7 +31,9 @@ export interface CheckResult {
   can_register: boolean
   match?: DatasetSummary
   parent?: DatasetSummary
+  original?: DatasetSummary
   existing?: DatasetSummary
+  next_version?: number // the version number a new version will get
 }
 
 export interface MyDataset {
@@ -45,6 +50,7 @@ export interface MyDataset {
 export interface Registered extends MyDataset {
   tx_hash: string
   block_number: number
+  version: number | null // null for an independent dataset
 }
 
 export interface VersionItem {
@@ -84,8 +90,8 @@ export async function registerDataset(
   const form = fileForm(file, input.parentHash)
   form.append('name', input.name)
   form.append('description', input.description)
-  const res = await api.post<{ dataset: Registered }>('/datasets/', form)
-  return res.data.dataset
+  const res = await api.post<{ dataset: Omit<Registered, 'version'>; version: number | null }>('/datasets/', form)
+  return { ...res.data.dataset, version: res.data.version }
 }
 
 export async function myDatasets(): Promise<MyDataset[]> {

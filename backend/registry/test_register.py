@@ -320,3 +320,76 @@ class Versions(Base):
 
     def test_unknown_dataset_is_404(self):
         self.assertEqual(APIClient().get(f"/api/datasets/0x{'22' * 32}/versions/").status_code, 404)
+
+
+class OriginalHashRule(Base):
+    """
+    "Register a version" means: give the hash of the original (v1). The server finds
+    that dataset's whole family and bases the new file on the CLOSEST version in it.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.v1 = make_dataset(self.ali, range(100), "Weather", day=0)  # Ali's original
+        self.v2 = make_dataset(self.omar, range(10, 110), "Weather v2", parent=self.v1, day=1)  # Omar's version
+
+    def test_giving_the_original_hash_bases_the_file_on_the_closest_version(self):
+        res = self.register(range(15, 115), name="Weather v3", parent_hash=self.v1.file_hash)  # 85% of v1, 95% of v2
+        self.assertEqual(res.status_code, 201, res.content)
+        v3 = Dataset.objects.get(name="Weather v3")
+        self.assertEqual(v3.parent, self.v2)  # based on v2, not v1
+        self.assertEqual(self.chain.call_args.kwargs["parent_hash"], self.v2.file_hash)
+        self.assertEqual(res.json()["version"], 3)
+        # the owner of v2 (the parent) and the owner of v1 (the root) are both told
+        self.assertEqual({a.recipient.full_name for a in Alert.objects.all()}, {"Omar", "Ali"})
+
+    def test_any_hash_of_the_family_leads_to_the_same_place(self):
+        res = self.register(range(15, 115), name="Weather v3", parent_hash=self.v2.file_hash)
+        self.assertEqual(res.status_code, 201, res.content)
+        self.assertEqual(Dataset.objects.get(name="Weather v3").parent, self.v2)
+
+    def test_a_file_that_only_fits_the_original_is_based_on_the_original(self):
+        res = self.register(range(0, 90), name="Trimmed", parent_hash=self.v1.file_hash)  # 90% of v1, 80% of v2
+        self.assertEqual(res.status_code, 201, res.content)
+        self.assertEqual(Dataset.objects.get(name="Trimmed").parent, self.v1)
+        self.assertEqual(Alert.objects.count(), 1)  # only Ali: he owns both the parent and the root
+
+    def test_register_new_has_no_way_around_the_rule_and_suggests_the_original(self):
+        res = self.register(range(15, 115))  # no parent_hash: "register a new dataset"
+        self.assertEqual((res.status_code, res.json()["code"]), (409, "version_required"))
+        body = res.json()
+        self.assertEqual((body["match"]["name"], body["match"]["version"]), ("Weather v2", 2))
+        self.assertEqual((body["original"]["file_hash"], body["original"]["version"]), (self.v1.file_hash, 1))
+        self.chain.assert_not_called()
+
+    def test_check_tells_the_version_and_the_number_it_will_get(self):
+        body = self.check(range(15, 115), parent_hash=self.v1.file_hash).json()
+        self.assertEqual((body["status"], body["can_register"], body["next_version"]), ("version", True, 3))
+        self.assertEqual((body["parent"]["name"], body["parent"]["version"]), ("Weather v2", 2))
+        self.assertEqual(body["parent"]["percent"], 95.0)
+        self.assertEqual((body["original"]["name"], body["original"]["version"]), ("Weather", 1))
+
+    def test_unknown_original_hash(self):
+        res = self.register(range(15, 115), parent_hash="0x" + "11" * 32)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("original", res.json()["detail"])
+
+    def test_a_file_that_is_not_built_on_the_family_is_refused(self):
+        res = self.register(range(500, 560), name="Unrelated", parent_hash=self.v1.file_hash)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("at least 70%", res.json()["detail"])
+        self.chain.assert_not_called()
+
+    def test_if_you_own_a_version_in_the_family_you_may_add_to_it_freely(self):
+        self.client.force_authenticate(self.omar)  # Omar owns v2
+        # 10% of v1, nothing of v2: closest is Ali's v1, which is not Omar's
+        res = self.register([*range(0, 10), *range(500, 590)], name="Omar's rework", parent_hash=self.v1.file_hash)
+        self.assertEqual(res.status_code, 201, res.content)
+        self.assertEqual(Dataset.objects.get(name="Omar's rework").parent, self.v2)  # falls back to his own
+
+    def test_a_hash_from_one_family_cannot_hide_a_match_with_another_family(self):
+        other = make_dataset(self.sara, range(1000, 1100), "Elsewhere")  # a different family
+        self.client.force_authenticate(self.omar)
+        res = self.register(range(1000, 1090), name="Sneaky", parent_hash=self.v1.file_hash)  # really Sara's data
+        self.assertEqual((res.status_code, res.json()["code"]), (409, "version_required"))
+        self.assertEqual(res.json()["original"]["file_hash"], other.file_hash)

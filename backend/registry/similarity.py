@@ -62,6 +62,33 @@ def overlap_with(hashes, dataset) -> dict:
     }
 
 
+def closest_member(hashes, members, user_id):
+    """
+    Which member of a version family is this file closest to?
+    Highest overlap wins; on a tie, the researcher's own version, then the newest.
+    Returns (dataset, overlap) where overlap is shaped like overlap_with().
+    """
+    ids = [m.id for m in members]
+    mine = len(hashes)
+    shared = shared_rows(hashes, ids)
+    sizes = unique_row_counts(ids)
+
+    def score(m):
+        theirs = sizes.get(m.id, 0)
+        comparable = is_comparable(mine, theirs)
+        pct = percent(shared.get(m.id, 0), mine, theirs) if comparable else -1
+        return (pct, m.owner_id == user_id, m.registered_at, m.id)
+
+    best = max(members, key=score)
+    theirs = sizes.get(best.id, 0)
+    count = shared.get(best.id, 0)
+    return best, {
+        "shared": count,
+        "percent": percent(count, mine, theirs),
+        "comparable": is_comparable(mine, theirs),
+    }
+
+
 def is_version_sized(overlap: dict) -> bool:
     return overlap["comparable"] and overlap["percent"] >= settings.SIMILARITY_THRESHOLD_PERCENT
 

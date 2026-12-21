@@ -282,10 +282,13 @@ class Plan:
     """
 
     kind: str
-    parent: Dataset | None = None
+    parent: Dataset | None = None  # the version this file will be based on
     overlap: dict | None = None
     match: dict | None = None
     existing: Dataset | None = None
+    root: Dataset | None = None  # v1 of the family involved
+    numbers: dict | None = None  # {dataset id: version number} for that family
+    total: int = 0  # how many versions the family has now
 
 
 def _first_error(errors):
@@ -293,7 +296,7 @@ def _first_error(errors):
     return str(messages[0] if isinstance(messages, list) else messages)
 
 
-def _dataset_summary(dataset, user, percent=None):
+def _dataset_summary(dataset, user, percent=None, version=None):
     summary = {
         "file_hash": dataset.file_hash,
         "name": dataset.name,
@@ -303,10 +306,27 @@ def _dataset_summary(dataset, user, percent=None):
     }
     if percent is not None:
         summary["percent"] = percent
+    if version is not None:
+        summary["version"] = version
     return summary
 
 
+def _family(dataset):
+    """(root, members in order registered, {dataset id: version number})"""
+    root = similarity.family_root(dataset)
+    members = similarity.family_members(root)
+    return root, members, {m.id: n for n, m in enumerate(members, start=1)}
+
+
 def _make_plan(user, analysis, parent_hash) -> Plan:
+    """
+    Two ways in:
+      - no parent_hash  -> "register a NEW dataset". Allowed only if the file is not
+                           mostly the same as an existing dataset.
+      - parent_hash     -> "register a VERSION". The researcher gives the hash of the
+                           original (v1). We find that dataset's version family and base
+                           the file on the closest version in it.
+    """
     existing = Dataset.objects.select_related("owner").filter(
         file_hash=analysis.file_hash, chain_id=settings.CHAIN_ID
     ).first()
@@ -314,33 +334,44 @@ def _make_plan(user, analysis, parent_hash) -> Plan:
         return Plan("duplicate", existing=existing)
 
     threshold = settings.SIMILARITY_THRESHOLD_PERCENT
-    parent = overlap = None
+    chosen = parent = overlap = root = numbers = members = None
     if parent_hash:
-        parent = Dataset.objects.select_related("owner").filter(
+        chosen = Dataset.objects.select_related("owner").filter(
             file_hash=parent_hash, chain_id=settings.CHAIN_ID
         ).first()
-        if parent is None:
-            raise Refusal("We could not find the dataset you chose as the original.")
-        overlap = similarity.overlap_with(analysis.hashes, parent)
+        if chosen is None:
+            raise Refusal(
+                "We could not find a dataset with that hash. Paste the file hash of the original (first) version."
+            )
+        root, members, numbers = _family(chosen)
+        parent, overlap = similarity.closest_member(analysis.hashes, members, user.id)
         # You may update your own dataset as much as you like, but a version of
         # SOMEONE ELSE'S dataset must really be built on it.
         if parent.owner_id != user.id and not similarity.is_version_sized(overlap):
-            raise Refusal(
-                f"A version of someone else's dataset must share at least {threshold}% of its rows with it. "
-                f"This file shares {overlap['percent']}%."
-            )
+            own = [m for m in members if m.owner_id == user.id]
+            if not own:
+                raise Refusal(
+                    f"A version of someone else's dataset must share at least {threshold}% of its rows with it. "
+                    f"This file shares {overlap['percent']}% with its closest version."
+                )
+            parent = own[-1]  # your newest version in this family
+            overlap = similarity.overlap_with(analysis.hashes, parent)
 
     # Is it mostly the same as some dataset? Then it has to be a version of THAT family.
     match = similarity.best_match(analysis.hashes)
     if match:
-        covered = parent is not None and (
-            similarity.family_root(match["dataset"]).id == similarity.family_root(parent).id
-        )
-        if not covered:
-            return Plan("version_required", match=match)
+        if root is None or similarity.family_root(match["dataset"]).id != root.id:
+            match_root, _, match_numbers = _family(match["dataset"])
+            return Plan(
+                "version_required",
+                match=match,
+                root=match_root,
+                numbers=match_numbers,
+                total=len(match_numbers),
+            )
 
     if parent:
-        return Plan("version", parent=parent, overlap=overlap)
+        return Plan("version", parent=parent, overlap=overlap, root=root, numbers=numbers, total=len(members))
     return Plan("new")
 
 
@@ -374,7 +405,8 @@ def _blocked(plan, user):
         "It has to be registered as a new version of it.",
         status.HTTP_409_CONFLICT,
         code="version_required",
-        match=_dataset_summary(m["dataset"], user, m["percent"]),
+        match=_dataset_summary(m["dataset"], user, m["percent"], plan.numbers[m["dataset"].id]),
+        original=_dataset_summary(plan.root, user, version=1),
     ).response()
 
 
@@ -398,9 +430,15 @@ def check_dataset(request):
     if plan.kind == "duplicate":
         body["existing"] = _dataset_summary(plan.existing, request.user)
     elif plan.kind == "version_required":
-        body["match"] = _dataset_summary(plan.match["dataset"], request.user, plan.match["percent"])
+        match = plan.match["dataset"]
+        body["match"] = _dataset_summary(match, request.user, plan.match["percent"], plan.numbers[match.id])
+        body["original"] = _dataset_summary(plan.root, request.user, version=1)  # v1 of the matching family
     elif plan.kind == "version":
-        body["parent"] = _dataset_summary(plan.parent, request.user, plan.overlap["percent"])
+        body["parent"] = _dataset_summary(
+            plan.parent, request.user, plan.overlap["percent"], plan.numbers[plan.parent.id]
+        )
+        body["original"] = _dataset_summary(plan.root, request.user, version=1)
+        body["next_version"] = plan.total + 1  # the number this file will get
     return Response(body)
 
 
@@ -467,7 +505,10 @@ def register_dataset(request):
         except Exception:
             logger.exception("Could not send alerts for %s", dataset.file_hash)
 
-    return Response({"dataset": _dataset_json(dataset)}, status=status.HTTP_201_CREATED)
+    return Response(
+        {"dataset": _dataset_json(dataset), "version": plan.total + 1 if parent else None},
+        status=status.HTTP_201_CREATED,
+    )
 
 
 # ---------------------------------------------------------------------------
