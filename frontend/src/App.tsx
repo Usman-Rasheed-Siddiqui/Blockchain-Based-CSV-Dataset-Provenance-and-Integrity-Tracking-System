@@ -4,6 +4,7 @@ import About from './pages/About'
 import ComingSoon from './pages/ComingSoon'
 import Home from './pages/Home'
 import Profile from './pages/Profile'
+import Register from './pages/Register'
 import SignIn from './pages/SignIn'
 import Verify from './pages/Verify'
 import Layout from './site/Layout'
@@ -31,11 +32,7 @@ function App() {
           path="register"
           element={
             <RequireLogin>
-              <ComingSoon
-                first="Register"
-                second="a dataset"
-                text="Save your CSV's fingerprint on the blockchain so others can verify it. This page is being built next."
-              />
+              <Register />
             </RequireLogin>
           }
         />

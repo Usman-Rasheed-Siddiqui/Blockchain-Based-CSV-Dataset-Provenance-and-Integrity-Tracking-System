@@ -1593,3 +1593,229 @@ main {
     clip-path: polygon(0 0, calc(100% - 28px) 0, 100% 28px, 100% 100%, 0 100%);
   }
 }
+
+/* ===================== REGISTER PAGE ===================== */
+
+.register .result .btn,
+.result-actions .btn {
+  padding: 12px 22px;
+  font-size: 12px;
+}
+.result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.register-form {
+  display: grid;
+  gap: 22px;
+  max-width: 640px;
+  margin-top: 28px;
+}
+.field {
+  display: grid;
+  gap: 8px;
+}
+.field > span {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--head);
+}
+.field > span em {
+  font-style: normal;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  text-transform: none;
+  color: #8a8e91;
+}
+.field input,
+.field textarea,
+.field select {
+  width: 100%;
+  padding: 14px 16px;
+  font: inherit;
+  font-size: 15px;
+  color: var(--head);
+  background: #fff;
+  border: 1px solid #b9bcbf;
+  border-radius: 0;
+  transition: border-color 0.2s;
+}
+.field textarea {
+  resize: vertical;
+  min-height: 90px;
+}
+.field input:focus,
+.field textarea:focus,
+.field select:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(21, 188, 223, 0.18);
+}
+.field small,
+.field-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #8a8e91;
+}
+
+/* slide to confirm */
+.slide {
+  --p: 0;
+  position: relative;
+  width: min(100%, 420px);
+  height: 60px;
+  background: var(--dark);
+  clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
+  user-select: none;
+  touch-action: none;
+}
+.slide-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc((100% - 8px) * var(--p)); /* empty at rest, always ends under the handle */
+  background: var(--accent-border);
+  transition: width 0.25s ease;
+}
+.slide-label {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding-left: 52px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: #fff;
+  pointer-events: none;
+}
+.slide-handle {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: calc(4px + (100% - 60px) * var(--p));
+  display: grid;
+  place-items: center;
+  width: 52px;
+  padding: 0;
+  color: var(--dark);
+  background: var(--accent);
+  border: 0;
+  cursor: grab;
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+  transition: left 0.25s ease, background-color 0.2s;
+}
+.slide.dragging .slide-handle,
+.slide.dragging .slide-fill {
+  transition: none;
+  cursor: grabbing;
+}
+.slide-handle:hover {
+  background: var(--accent-hover);
+}
+.slide-handle:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -4px;
+}
+.slide-handle svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.slide.locked {
+  opacity: 0.55;
+}
+.slide.locked .slide-handle {
+  cursor: not-allowed;
+}
+.slide.busy .slide-handle {
+  cursor: progress;
+  animation: slide-pulse 1s ease-in-out infinite;
+}
+@keyframes slide-pulse {
+  50% {
+    opacity: 0.6;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .slide-handle,
+  .slide-fill {
+    transition: none;
+  }
+  .slide.busy .slide-handle {
+    animation: none;
+  }
+}
+
+/* version history on the Verify page */
+.versions {
+  margin: 26px 0 24px;
+  padding-top: 22px;
+  border-top: 1px solid #dcdad8;
+}
+.versions h3 {
+  font-size: 14px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.versions-note {
+  margin: 8px 0 14px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.versions ol {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.versions li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--bg);
+  border-left: 3px solid #dcdad8;
+}
+.versions li.this {
+  border-left-color: var(--accent);
+  background: #f3fcfe;
+}
+.v-num {
+  flex: none;
+  min-width: 34px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--accent-border);
+}
+.v-main {
+  flex: 1;
+  min-width: 0;
+}
+.v-main strong {
+  display: block;
+  font-size: 14px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--head);
+  word-break: break-word;
+}
+.v-main small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: #8a8e91;
+}
+.versions .copy {
+  margin-left: 0;
+  flex: none;
+}

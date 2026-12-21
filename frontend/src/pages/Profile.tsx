@@ -130,20 +130,20 @@ export default function Profile() {
           Alerts <span className="p-count">{alerts.length}</span>
         </h2>
         <p className="p-note">
-          These tell you when someone registers a dataset that looks like one of yours. Deleting an alert here removes it
+          These tell you when someone registers a new version of one of your datasets. Deleting an alert here removes it
           for good.
         </p>
         {alerts.length === 0 ? (
-          <p className="p-empty">No alerts. Nobody has registered a near-copy of your data.</p>
+          <p className="p-empty">No alerts. Nobody has registered a new version of your data.</p>
         ) : (
           <ul className="p-list">
             {alerts.map(a => (
               <li key={a.id} className="p-item">
                 <div className="p-item-main">
-                  <strong>Possible copy of “{a.original_dataset.name}”</strong>
+                  <strong>New version of “{a.original_dataset.name}”</strong>
                   <p>
-                    “{a.new_dataset.name}” by {a.new_dataset.owner_name} shares {a.overlap_percent}% of its rows (
-                    {a.shared_rows} rows) with your dataset.
+                    “{a.new_dataset.name}” by {a.new_dataset.owner_name} was registered as a new version of your dataset.{' '}
+                    {a.overlap_percent}% of the rows are the same ({a.shared_rows} rows).
                   </p>
                   <span className="p-meta">
                     {timeAgo(a.created_at)}

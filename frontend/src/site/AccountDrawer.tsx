@@ -104,16 +104,16 @@ export default function AccountDrawer({ open, onClose, onSignOut }: AccountDrawe
           </h2>
 
           {sidebar.length === 0 ? (
-            <p className="notes-empty">No notifications. We will tell you here if someone registers a near-copy of your data.</p>
+            <p className="notes-empty">No notifications. We will tell you here if someone registers a new version of your data.</p>
           ) : (
             <ul className="notes">
               {sidebar.map(a => (
                 <li key={a.id} className={`note${a.is_read ? '' : ' new'}`}>
                   <div className="note-body">
-                    <strong>Possible copy of “{a.original_dataset.name}”</strong>
+                    <strong>New version of “{a.original_dataset.name}”</strong>
                     <p>
-                      “{a.new_dataset.name}” by {a.new_dataset.owner_name} shares {a.overlap_percent}% of its rows with
-                      your dataset.
+                      “{a.new_dataset.name}” by {a.new_dataset.owner_name} was registered as a new version of your
+                      dataset ({a.overlap_percent}% of the rows are the same).
                     </p>
                     <time dateTime={a.created_at}>{timeAgo(a.created_at)}</time>
                   </div>

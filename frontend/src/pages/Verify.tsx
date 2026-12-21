@@ -1,53 +1,14 @@
 import { useRef, useState, type DragEvent } from 'react'
 import { Link } from 'react-router'
+import { datasetVersions, type VersionInfo } from '../api/datasets'
 import { CHAIN } from '../chain/config'
 import { hashFile, short, verifyOnChain, type VerifyResult } from '../chain/registry'
-import { useToast } from '../site/Toast'
+import Copy from '../site/Copy'
+import { niceDate } from '../site/format'
 
 type Status = 'idle' | 'working' | 'done' | 'error'
 
 const fmt = (d: Date) => d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-
-// A small button that copies the full value to the clipboard.
-function Copy({ value, label }: { value: string; label: string }) {
-  const toast = useToast()
-  const [done, setDone] = useState(false)
-  return (
-    <button
-      type="button"
-      className="copy"
-      aria-label={done ? 'Copied' : `Copy ${label}`}
-      title={done ? 'Copied' : 'Copy full value'}
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(value)
-        } catch {
-          // fallback for browsers that block the clipboard API
-          const box = document.createElement('textarea')
-          box.value = value
-          document.body.appendChild(box)
-          box.select()
-          document.execCommand('copy')
-          box.remove()
-        }
-        setDone(true)
-        toast(`${label} copied to clipboard`)
-        setTimeout(() => setDone(false), 1500)
-      }}
-    >
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        {done ? (
-          <path d="M5 12.5l4.5 4.5L19 7.5" />
-        ) : (
-          <>
-            <rect x="8.5" y="8.5" width="11" height="11" rx="1.5" />
-            <path d="M15.5 8.5v-2a1.5 1.5 0 0 0-1.5-1.5H6.5A1.5 1.5 0 0 0 5 6.5V14a1.5 1.5 0 0 0 1.5 1.5h2" />
-          </>
-        )}
-      </svg>
-    </button>
-  )
-}
 
 export default function Verify() {
   const input = useRef<HTMLInputElement>(null)
@@ -55,17 +16,29 @@ export default function Verify() {
   const [dragging, setDragging] = useState(false)
   const [fileName, setFileName] = useState('')
   const [result, setResult] = useState<VerifyResult | null>(null)
+  // remember WHICH file the version list belongs to, so a slow answer can never
+  // be shown under a different file
+  const [versions, setVersions] = useState<{ hash: string; info: VersionInfo } | null>(null)
   const [error, setError] = useState('')
 
   async function check(file: File) {
     setFileName(file.name)
     setResult(null)
+    setVersions(null)
     setError('')
     setStatus('working')
     try {
       const hash = await hashFile(file)
-      setResult(await verifyOnChain(hash))
+      const found = await verifyOnChain(hash)
+      setResult(found)
       setStatus('done')
+      if (found.exists) {
+        // The version history comes from our server. If it is down, the
+        // blockchain answer above still stands, so a failure here is ignored.
+        datasetVersions(hash)
+          .then(info => info && setVersions({ hash, info }))
+          .catch(() => {})
+      }
     } catch {
       setError(`Could not reach the blockchain (${CHAIN.name} at ${CHAIN.rpcUrl}). Is the node running?`)
       setStatus('error')
@@ -82,6 +55,8 @@ export default function Verify() {
   // which of the three answers to show
   const kind = !result ? null : !result.exists ? 'missing' : result.revoked ? 'revoked' : 'ok'
   const d = result?.dataset
+  const info = versions && result && versions.hash === result.hash ? versions.info : null
+  const thisVersion = info?.versions.find(v => v.is_this)
 
   return (
     <>
@@ -133,7 +108,7 @@ export default function Verify() {
         {kind && result && (
           <div className={`result ${kind === 'ok' ? 'good' : kind === 'revoked' ? 'warn' : 'bad'}`} role="status">
             <h2>
-              {kind === 'ok' && 'Verified: original dataset'}
+              {kind === 'ok' && 'Verified: registered dataset'}
               {kind === 'revoked' && 'Registered, but revoked'}
               {kind === 'missing' && 'Not registered'}
             </h2>
@@ -160,19 +135,38 @@ export default function Verify() {
                       <dd>{d.description}</dd>
                     </>
                   )}
-                  <dt>Owner</dt>
-                  <dd title={d.owner}>
-                    {short(d.owner, 8, 6)}
-                    <Copy value={d.owner} label="owner address" />
-                  </dd>
+                  {thisVersion ? (
+                    <>
+                      <dt>Registered by</dt>
+                      <dd>{thisVersion.owner_name}</dd>
+                    </>
+                  ) : (
+                    <>
+                      <dt>Owner</dt>
+                      <dd title={d.owner}>
+                        {short(d.owner, 8, 6)}
+                        <Copy value={d.owner} label="owner address" />
+                      </dd>
+                    </>
+                  )}
                   <dt>Registered</dt>
                   <dd>{fmt(d.registeredAt)}</dd>
                   <dt>Rows</dt>
                   <dd>{d.rowCount}</dd>
+                  {info && (
+                    <>
+                      <dt>Version</dt>
+                      <dd>
+                        Version {info.version} of {info.total}
+                        {info.total === 1 && ' (no newer versions yet)'}
+                      </dd>
+                    </>
+                  )}
                   {d.parentHash && (
                     <>
                       <dt>Based on</dt>
                       <dd title={d.parentHash}>
+                        {thisVersion?.based_on ? `Version ${thisVersion.based_on} · ` : ''}
                         {short(d.parentHash, 14, 10)}
                         <Copy value={d.parentHash} label="parent hash" />
                       </dd>
@@ -190,6 +184,33 @@ export default function Verify() {
                 </>
               )}
             </dl>
+
+            {info && info.total > 1 && (
+              <div className="versions">
+                <h3>Version history</h3>
+                <p className="versions-note">
+                  This dataset has been updated. Each version below was registered on the blockchain.
+                </p>
+                <ol>
+                  {info.versions.map(v => (
+                    <li key={v.file_hash} className={v.is_this ? 'this' : undefined}>
+                      <span className="v-num">v{v.version}</span>
+                      <span className="v-main">
+                        <strong>{v.name}</strong>
+                        <small>
+                          by {v.owner_name}
+                          {v.mine ? ' (you)' : ''} · {niceDate(v.registered_at)}
+                          {v.based_on ? ` · based on v${v.based_on}` : ' · the original'}
+                        </small>
+                      </span>
+                      {v.is_this && <span className="pill pill-ok">This file</span>}
+                      {v.status === 'revoked' && <span className="pill pill-warn">Revoked</span>}
+                      <Copy value={v.file_hash} label="file hash" />
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
 
             {kind === 'missing' && (
               <Link className="btn btn-accent" to="/register">
