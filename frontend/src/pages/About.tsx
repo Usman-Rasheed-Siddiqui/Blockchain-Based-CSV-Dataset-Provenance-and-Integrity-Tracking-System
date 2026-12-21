@@ -11,7 +11,7 @@ const STEPS = [
   {
     n: '02',
     title: 'Register',
-    text: 'The researcher signs one transaction. The hash, the owner and the time are saved on the blockchain, where nobody can quietly edit them.',
+    text: 'The researcher registers the dataset on the website. The hash, the owner and the time are saved on the blockchain, where nobody can quietly edit them.',
   },
   {
     n: '03',
@@ -39,7 +39,7 @@ const OFF_CHAIN = [
   'Anything you did not choose to register',
 ]
 
-const BUILT_WITH = ['Solidity', 'Hardhat', 'Ethers.js', 'React', 'Vite', 'Ethereum']
+const BUILT_WITH = ['Solidity', 'Hardhat', 'Ethers.js', 'React', 'Vite', 'Microsoft Azure']
 
 export default function About() {
   return (
@@ -53,7 +53,7 @@ export default function About() {
           </h1>
           <p className="about-p">
             Research data gets copied, edited and shared again and again. Later, nobody can say which file is the
-            original. Verichain fixes that by saving a fingerprint of each dataset on a public blockchain, so anyone can
+            original. Verichain fixes that by saving a fingerprint of each dataset on a blockchain, so anyone can
             check a file in seconds.
           </p>
           <Link className="btn btn-accent" to="/verify">
@@ -127,8 +127,9 @@ export default function About() {
           ))}
         </div>
         <p className="sec-p">
-          Right now Verichain runs on a local test network. Next up: storing row hashes on IPFS, alerts when a dataset
-          looks like a copy of someone else&apos;s, and a public testnet.
+          Right now Verichain runs on a local test chain. Next up: storing row hashes on IPFS, alerts when a dataset
+          looks like a copy of someone else&apos;s, and moving to a private blockchain hosted on Microsoft Azure. No
+          coins, wallets or accounts are needed to use it.
         </p>
       </section>
 

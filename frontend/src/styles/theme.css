@@ -21,6 +21,40 @@
 
 html {
   scroll-behavior: smooth;
+  color-scheme: light; /* native bits (scrollbars, inputs) follow the light page, not the OS dark mode */
+}
+
+/* Scrollbars in the site theme: slim track in the page colour, a dark square
+   thumb that turns cyan on hover, and no arrow buttons. */
+::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+::-webkit-scrollbar-track {
+  background: var(--bg);
+  border-left: 1px solid #dcdad8;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--dark);
+  border: 3px solid var(--bg); /* leaves a small gap, so the thumb looks inset */
+  min-height: 48px;
+}
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
+  background: var(--accent);
+}
+::-webkit-scrollbar-button {
+  display: none; /* no arrows */
+}
+::-webkit-scrollbar-corner {
+  background: var(--bg);
+}
+/* Firefox does not know the rules above, so it gets the simple version. */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--dark) var(--bg);
+  }
 }
 @media (max-width: 1150px) {
   :root {
@@ -172,15 +206,664 @@ h3 {
 .nav-links a[aria-current='page'] {
   color: var(--accent-border);
 }
-.wallet {
+.header-right {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: clamp(16px, 2.4vw, 28px);
 }
-.wallet svg {
-  width: 17px;
-  height: 13px;
+/* "Sign in" / "Sign out" use the same .btn .btn-dark as "Verify a file". */
+.header-right .btn {
+  white-space: nowrap;
+}
+/* your photo and name: a button that opens the account side panel */
+.account-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
+  font-weight: 700;
+  font-size: clamp(12px, 2.4vw, 15px);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--dark);
+  white-space: nowrap;
+}
+.account-name:hover {
+  color: var(--accent-border);
+}
+.account-badge {
+  display: grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--dark);
+  font-size: 11px;
+  letter-spacing: 0;
+}
+.account-name img,
+.account-initial {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex: none;
+}
+.account-initial {
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  color: var(--dark);
+  font-size: 13px;
+}
+/* On the Home page the right side of the header sits on the hero video (dark
+   panel, but white table when the window is narrow). The signed-in name is white
+   with a soft dark chip behind it so it stays readable. Buttons need nothing. */
+.site-header.over-video .account-name {
+  padding: 9px 14px;
+  color: #fff;
+  background: rgba(26, 28, 30, 0.78);
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+}
+.site-header.over-video .account-name:hover {
+  color: var(--accent);
+}
+
+/* ===================== ACCOUNT SIDE PANEL ===================== */
+
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: rgba(26, 28, 30, 0.5);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.25s ease, visibility 0s linear 0.25s;
+}
+.drawer-backdrop.open {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 0.25s ease;
+}
+.drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 101;
+  display: flex;
+  flex-direction: column;
+  width: min(420px, 100vw);
+  overflow-y: auto;
+  background: var(--bg);
+  box-shadow: -24px 0 60px -24px rgba(0, 0, 0, 0.45);
+  transform: translateX(100%);
+  visibility: hidden;
+  transition: transform 0.3s cubic-bezier(0.2, 0.7, 0.2, 1), visibility 0s linear 0.3s;
+}
+.drawer.open {
+  transform: none;
+  visibility: visible;
+  transition: transform 0.3s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 24px 24px 20px;
+}
+.drawer-user {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+.drawer-user img,
+.drawer-user .account-initial {
+  width: 52px;
+  height: 52px;
+  font-size: 20px;
+}
+.drawer-user > div {
+  min-width: 0;
+}
+.drawer-user strong {
+  display: block;
+  overflow: hidden;
+  font-size: 15px;
+  letter-spacing: 0.06em;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--head);
+}
+.drawer-user > div > span {
+  display: block;
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.drawer-x,
+.note-x {
+  display: grid;
+  flex: none;
+  place-items: center;
+  padding: 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  color: var(--nav);
+}
+.drawer-x {
+  width: 40px;
+  height: 40px;
+}
+.drawer-x svg,
+.note-x svg {
+  width: 20px;
+  height: 20px;
   fill: none;
-  stroke: #fff;
-  stroke-width: 1.4;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.drawer-x:hover,
+.note-x:hover {
+  color: #000;
+}
+.drawer-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0 24px 24px;
+  border-bottom: 1px solid #dcdad8;
+}
+.drawer-actions .btn {
+  justify-content: center;
+  width: 100%;
+}
+.drawer-notes {
+  flex: 1;
+  padding: 24px 24px 32px;
+}
+.notes-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+  font-size: 14px;
+  letter-spacing: 0.14em;
+}
+.notes-count {
+  display: grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 11px;
+  background: var(--dark);
+  color: #fff;
+  font-size: 12px;
+  letter-spacing: 0;
+}
+.notes-empty {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.notes {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px 10px 14px 16px;
+  background: #fff;
+  border-left: 3px solid #dcdad8;
+}
+.note.new {
+  border-left-color: var(--accent);
+}
+.note-body {
+  flex: 1;
+  min-width: 0;
+}
+.note-body strong {
+  display: block;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--head);
+}
+.note-body p {
+  margin: 6px 0 8px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.note-body time {
+  font-size: 12px;
+  color: #8a8e91;
+}
+.note-x {
+  width: 28px;
+  height: 28px;
+}
+.notes-hint {
+  margin: 20px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #8a8e91;
+}
+.notes-hint a {
+  color: var(--accent-border);
+  border-bottom: 1px solid currentColor;
+}
+
+/* ===================== PROFILE PAGE ===================== */
+
+.profile {
+  min-height: 70svh;
+  padding: calc(var(--hdr) + clamp(50px, 9vw, 120px)) clamp(20px, 9vw, 118px) clamp(50px, 8vw, 100px);
+}
+.profile-id {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 18px;
+  max-width: 760px;
+  margin-top: 40px;
+  padding: 20px 22px;
+  background: #fff;
+  border-top: 3px solid var(--accent);
+}
+.profile-id img,
+.profile-id .account-initial {
+  width: 64px;
+  height: 64px;
+  font-size: 26px;
+}
+.profile-id-text {
+  flex: 1;
+  min-width: 160px;
+}
+.profile-id-text strong {
+  display: block;
+  font-size: 18px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--head);
+}
+.profile-id-text span {
+  font-size: 14px;
+  word-break: break-all;
+}
+.profile-block {
+  max-width: 760px;
+  margin-top: clamp(40px, 6vw, 64px);
+}
+.p-h2 {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: clamp(22px, 3vw, 30px);
+}
+.p-count {
+  display: grid;
+  place-items: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 14px;
+  background: var(--dark);
+  color: #fff;
+  font-size: 14px;
+}
+.p-note {
+  margin: 14px 0 0;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.p-empty {
+  margin: 20px 0 0;
+  font-size: 15px;
+  line-height: 1.6;
+}
+.p-empty .btn {
+  margin-top: 6px;
+}
+.p-list {
+  display: grid;
+  gap: 12px;
+  margin: 20px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.p-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px 20px;
+  padding: 18px 20px;
+  background: #fff;
+  border-left: 3px solid #dcdad8;
+}
+.p-item-main {
+  flex: 1;
+  min-width: 220px;
+}
+.p-item-main strong {
+  display: block;
+  font-size: 15px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--head);
+}
+.p-item-main p {
+  margin: 6px 0 8px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.p-meta {
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: #8a8e91;
+}
+.p-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.p-item .btn {
+  padding: 11px 18px;
+  font-size: 12px;
+}
+.pill {
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.pill-ok {
+  background: #dff5ea;
+  color: #14683f;
+}
+.pill-warn {
+  background: #fdf0d9;
+  color: #7a5200;
+}
+.btn-danger {
+  background: #b3261e;
+  color: #fff;
+  padding: 14px 26px;
+  font-size: 13px;
+  clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
+}
+.btn-danger:hover {
+  background: #cc3a31;
+  color: #fff;
+}
+.btn-danger:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+@media (prefers-reduced-motion: reduce) {
+  .drawer,
+  .drawer-backdrop {
+    transition: none;
+  }
+}
+
+/* ===================== SIGN IN ===================== */
+
+/* full-screen split page: sign-in on the left, video panel on the right.
+   It has no site header or footer, only the two buttons at the top left. */
+.auth {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: clamp(20px, 3vw, 48px);
+  min-height: 100svh;
+  padding: clamp(14px, 2vw, 28px);
+  background: var(--bg);
+  animation: page-in 0.5s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.auth-left {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: clamp(0px, 0.6vw, 8px) clamp(0px, 2.4vw, 36px) 0 clamp(0px, 5vw, 72px);
+}
+.auth-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 28px;
+}
+.auth-main {
+  margin: auto 0;
+  padding: clamp(36px, 6vw, 72px) 0;
+  min-width: 0;
+}
+.auth-main .page-p {
+  margin-bottom: 28px;
+}
+.auth-card {
+  max-width: 380px;
+  padding: 24px 24px 20px;
+  background: #fff;
+  border-top: 3px solid var(--accent);
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 16px), calc(100% - 16px) 100%, 0 100%);
+}
+.auth-card-title {
+  margin: 0 0 16px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--head);
+}
+/* Our own "Sign in with Google" button. Google's real (invisible) button sits on
+   top of it and receives the click. */
+.gbtn {
+  position: relative;
+  width: 100%;
+  height: 48px;
+}
+.gbtn-face {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: var(--dark);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
+  transition: background-color 0.2s;
+}
+.gbtn:hover .gbtn-face {
+  background: #343a3f;
+}
+.gbtn:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.gbtn-logo {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  background: #fff;
+  border-radius: 3px;
+}
+.gbtn-logo svg {
+  width: 16px;
+  height: 16px;
+}
+.gbtn-hit {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  opacity: 0.001;
+  cursor: pointer;
+}
+/* Google's button is 40px tall; stretch it to cover our 48px button */
+.gbtn-hit > div {
+  transform-origin: 0 0;
+  transform: scaleY(1.2);
+}
+.auth-card-note {
+  margin: 16px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+/* right-hand panel: the project video with what you get from signing in */
+.auth-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 460px;
+  overflow: hidden;
+  background: var(--dark);
+  clip-path: polygon(0 0, calc(100% - 36px) 0, 100% 36px, 100% 100%, 36px 100%, 0 calc(100% - 36px));
+}
+/* the video gets the free space at the top and fades out into the dark panel,
+   so the text below always sits on a plain dark background */
+.auth-media {
+  position: relative;
+  flex: 1;
+  min-height: 170px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(180deg, #000 70%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 70%, transparent 100%);
+}
+.auth-video {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 100% 45%;
+}
+.auth-panel-body {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  padding: 0 clamp(24px, 3.4vw, 44px) clamp(24px, 3.4vw, 44px);
+}
+.auth-panel-title {
+  color: #fff;
+  font-size: clamp(26px, 3.2vw, 40px);
+  font-weight: 700;
+}
+.auth-panel-title span {
+  display: block;
+  margin-left: 28px;
+  color: var(--accent);
+}
+.auth-perks {
+  display: grid;
+  gap: 18px;
+  margin: 26px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.auth-perks li {
+  display: flex;
+  gap: 16px;
+}
+.auth-num {
+  padding-top: 2px;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--accent);
+}
+.auth-perks strong {
+  font-size: 14px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #fff;
+}
+.auth-perks p {
+  margin: 4px 0 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: rgba(255, 255, 255, 0.74);
+}
+.auth-fine {
+  margin: 24px 0 0;
+  padding-top: 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.2);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+@media (max-width: 520px) {
+  .auth-links .btn {
+    padding: 12px 14px;
+    font-size: 12px;
+    letter-spacing: 0.1em;
+  }
+}
+@media (max-width: 900px) {
+  .auth {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: auto;
+  }
+  .auth-panel {
+    min-height: 420px;
+  }
+}
+.auth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+  margin-top: 8px;
+}
+.auth-actions .btn {
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
+}
+.auth-error {
+  margin-top: 16px;
+  max-width: 520px;
+  padding: 12px 16px;
+  background: #fdecec;
+  border-left: 3px solid #d64545;
+  color: #7a1f1f;
+  font-size: 15px;
 }
 .burger {
   display: none;
@@ -529,7 +1212,8 @@ main {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .page-fade {
+  .page-fade,
+  .auth {
     animation: none;
   }
   .page-fade.leaving {
@@ -841,7 +1525,7 @@ main {
 
 @media (max-width: 700px) {
   .nav-links,
-  .wallet {
+  .header-right {
     display: none;
   }
   .burger {
@@ -865,6 +1549,17 @@ main {
   }
   .mobile-menu a[aria-current='page'] {
     color: var(--accent-border);
+  }
+  .mobile-signout {
+    align-self: flex-start;
+    padding: 0;
+    background: none;
+    border: 0;
+    font: inherit;
+    letter-spacing: inherit;
+    text-transform: inherit;
+    color: var(--dark);
+    cursor: pointer;
   }
 
   .hero {

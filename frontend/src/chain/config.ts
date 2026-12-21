@@ -1,4 +1,4 @@
-// Where the contract lives. To move to Sepolia later, change only these values.
+// Where the contract lives. To move to the private chain on Azure, change only these values.
 
 export const CHAIN = {
   name: 'Local Hardhat',

@@ -1,0 +1,10 @@
+dj-database-url==3.2.0
+Django==5.2.20
+django-cors-headers==4.9.0
+djangorestframework==3.18.3
+google-auth==2.63.7
+psycopg==3.3.10
+psycopg-binary==3.3.10
+python-dotenv==1.2.4
+requests==2.34.2
+web3==8.0.0

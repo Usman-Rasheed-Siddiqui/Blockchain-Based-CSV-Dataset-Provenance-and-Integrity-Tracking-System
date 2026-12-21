@@ -28,7 +28,7 @@ export interface VerifyResult {
   dataset: DatasetInfo | null
 }
 
-// Step 2: ask the contract about that hash. Reading is free, no wallet needed.
+// Step 2: ask the contract about that hash. Reading is free, no account needed.
 export async function verifyOnChain(hash: string): Promise<VerifyResult> {
   const provider = new JsonRpcProvider(CHAIN.rpcUrl, CHAIN.chainId, { staticNetwork: true })
   try {

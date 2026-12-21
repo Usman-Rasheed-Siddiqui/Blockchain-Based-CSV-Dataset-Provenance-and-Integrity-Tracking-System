@@ -1,0 +1,506 @@
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timezone as dt_timezone
+
+from django.conf import settings
+from django.db import transaction
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from django.views.decorators.csrf import ensure_csrf_cookie
+from google.auth.transport import requests as google_requests
+from google.oauth2 import id_token
+from rest_framework import serializers, status
+from rest_framework.decorators import api_view, authentication_classes, permission_classes, throttle_classes
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.throttling import UserRateThrottle
+
+from . import chain, csvtools, notify, similarity
+from .auth import SESSION_KEY, ResearcherSession
+from .models import Alert, Dataset, Researcher, RowHash
+
+logger = logging.getLogger(__name__)
+
+
+@api_view(["GET"])
+def health(request):
+    """A tiny endpoint to check that the API is running."""
+    return Response({"status": "ok", "service": "verichain-api"})
+
+
+def _user_json(researcher):
+    return {
+        "id": researcher.id,
+        "email": researcher.email,
+        "full_name": researcher.full_name,
+        "avatar_url": researcher.avatar_url,
+    }
+
+
+@ensure_csrf_cookie  # also hands the browser its CSRF cookie
+@api_view(["GET"])
+def me(request):
+    """Who is signed in? `user` is null when nobody is."""
+    user = request.user if request.user and request.user.is_authenticated else None
+    return Response({"user": _user_json(user) if user else None})
+
+
+@api_view(["POST"])
+@authentication_classes([])  # signing in needs no existing login
+def google_login(request):
+    """Trade a Google ID token for our own session cookie."""
+    if not settings.GOOGLE_CLIENT_ID:
+        return Response(
+            {"detail": "Google sign-in is not configured on the server."},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+    credential = request.data.get("credential")
+    if not credential or not isinstance(credential, str):
+        return Response(
+            {"detail": "Missing Google credential."}, status=status.HTTP_400_BAD_REQUEST
+        )
+
+    try:
+        # Google's library checks the signature, expiry, issuer and that the
+        # token was made for OUR client id.
+        info = id_token.verify_oauth2_token(
+            credential,
+            google_requests.Request(),
+            settings.GOOGLE_CLIENT_ID,
+            clock_skew_in_seconds=10,
+        )
+    except ValueError:
+        return Response(
+            {"detail": "Google sign-in could not be verified."},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+
+    if not info.get("email") or not info.get("email_verified"):
+        return Response(
+            {"detail": "Your Google email is not verified."},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+
+    researcher, _ = Researcher.objects.update_or_create(
+        google_sub=info["sub"],
+        defaults={
+            "email": info["email"],
+            "full_name": info.get("name", ""),
+            "avatar_url": info.get("picture", ""),
+            "last_login_at": timezone.now(),
+        },
+    )
+
+    request.session.cycle_key()  # new session id on login (stops fixation attacks)
+    request.session[SESSION_KEY] = researcher.id
+    return Response({"user": _user_json(researcher)})
+
+
+@api_view(["POST"])
+@authentication_classes([ResearcherSession])
+def logout(request):
+    """Delete the session on the server and the cookie in the browser."""
+    request.session.flush()
+    return Response({"user": None})
+
+
+# ---------------------------------------------------------------------------
+# Alerts: "someone registered a near-copy of your dataset".
+# Every query below is limited to request.user, so nobody can see, hide or
+# delete another researcher's alerts (a wrong id simply gives 404).
+# ---------------------------------------------------------------------------
+
+
+def _alert_json(alert):
+    return {
+        "id": alert.id,
+        "created_at": alert.created_at,
+        "is_read": alert.is_read,
+        "in_sidebar": alert.in_sidebar,
+        "shared_rows": alert.shared_rows,
+        "overlap_percent": float(alert.overlap_percent),
+        "original_dataset": {
+            "id": alert.original_dataset_id,
+            "name": alert.original_dataset.name,
+        },
+        "new_dataset": {
+            "id": alert.new_dataset_id,
+            "name": alert.new_dataset.name,
+            # only a display name, never the other person's email
+            "owner_name": alert.new_dataset.owner.full_name or "Another researcher",
+            "registered_at": alert.new_dataset.registered_at,
+        },
+    }
+
+
+def _my_alerts(request):
+    return Alert.objects.filter(recipient=request.user).select_related(
+        "original_dataset", "new_dataset__owner"
+    )
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def alerts_list(request):
+    """?scope=sidebar -> only alerts still shown in the side panel; default: all."""
+    alerts = _my_alerts(request)
+    if request.query_params.get("scope") == "sidebar":
+        alerts = alerts.filter(in_sidebar=True)
+    unread = _my_alerts(request).filter(in_sidebar=True, is_read=False).count()
+    return Response(
+        {
+            "alerts": [_alert_json(a) for a in alerts.order_by("-created_at")[:100]],
+            "unread": unread,
+        }
+    )
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def alerts_mark_read(request):
+    """Mark every alert as read (done when the side panel is opened)."""
+    _my_alerts(request).filter(is_read=False).update(is_read=True)
+    return Response({"unread": 0})
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def alert_hide(request, pk):
+    """Remove from the side panel only. The alert stays on the profile page."""
+    alert = get_object_or_404(_my_alerts(request), pk=pk)
+    alert.in_sidebar = False
+    alert.is_read = True
+    alert.save(update_fields=["in_sidebar", "is_read"])
+    return Response({"ok": True})
+
+
+@api_view(["DELETE"])
+@permission_classes([IsAuthenticated])
+def alert_delete(request, pk):
+    """Delete for good: the row is removed from the database."""
+    alert = get_object_or_404(_my_alerts(request), pk=pk)
+    alert.delete()
+    return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# ---------------------------------------------------------------------------
+# Profile
+# ---------------------------------------------------------------------------
+
+
+def _dataset_json(d):
+    return {
+        "id": d.id,
+        "name": d.name,
+        "description": d.description,
+        "file_hash": d.file_hash,
+        "row_count": d.row_count,
+        "status": d.status,
+        "registered_at": d.registered_at,
+        "parent_id": d.parent_id,
+        "tx_hash": d.tx_hash,
+        "block_number": d.block_number,
+    }
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def my_datasets(request):
+    datasets = Dataset.objects.filter(owner=request.user).order_by("-registered_at")
+    return Response({"datasets": [_dataset_json(d) for d in datasets[:200]]})
+
+
+# ---------------------------------------------------------------------------
+# Register a dataset
+#
+# The researcher uploads the CSV. We fingerprint it (and every row), check the
+# 70% rule, write the fingerprint to the blockchain, save the row fingerprints,
+# and throw the file away. The CSV itself is never stored.
+# ---------------------------------------------------------------------------
+
+HASH_PATTERN = r"^0x[0-9a-fA-F]{64}$"
+
+
+class UploadSerializer(serializers.Serializer):
+    file = serializers.FileField(
+        error_messages={
+            "required": "Please choose a CSV file.",
+            "empty": "The file is empty.",
+            "invalid": "Please choose a CSV file.",
+        }
+    )
+    # "this file is a new version of that dataset" (the dataset's file hash)
+    parent_hash = serializers.RegexField(
+        HASH_PATTERN,
+        required=False,
+        allow_null=True,
+        allow_blank=True,
+        error_messages={"invalid": "That is not a valid dataset hash."},
+    )
+
+
+class RegisterSerializer(UploadSerializer):
+    name = serializers.CharField(
+        max_length=chain.MAX_NAME,
+        error_messages={"blank": "Please give the dataset a name.", "required": "Please give the dataset a name."},
+    )
+    description = serializers.CharField(max_length=chain.MAX_DESCRIPTION, required=False, allow_blank=True, default="")
+
+
+class RegisterThrottle(UserRateThrottle):
+    """Registering costs the server a transaction, so one person cannot spam it."""
+
+    scope = "register"
+
+
+class CheckThrottle(UserRateThrottle):
+    """Checking a file costs CPU time, so it is limited too (but more generously)."""
+
+    scope = "check"
+
+
+class Refusal(Exception):
+    """A request we turn down, with a message the user can read."""
+
+    def __init__(self, detail, http=status.HTTP_400_BAD_REQUEST, **extra):
+        super().__init__(detail)
+        self.http = http
+        self.body = {"detail": detail, **extra}
+
+    def response(self):
+        return Response(self.body, status=self.http)
+
+
+@dataclass
+class Plan:
+    """What should happen to this file.
+    new              -> register as an independent dataset
+    version          -> register as a version of `parent`
+    version_required -> refused: it is mostly the same as `match`, so it must be a version of it
+    duplicate        -> refused: this exact file is already registered (`existing`)
+    """
+
+    kind: str
+    parent: Dataset | None = None
+    overlap: dict | None = None
+    match: dict | None = None
+    existing: Dataset | None = None
+
+
+def _first_error(errors):
+    field, messages = next(iter(errors.items()))
+    return str(messages[0] if isinstance(messages, list) else messages)
+
+
+def _dataset_summary(dataset, user, percent=None):
+    summary = {
+        "file_hash": dataset.file_hash,
+        "name": dataset.name,
+        "owner_name": notify.display_name(dataset.owner),
+        "mine": dataset.owner_id == user.id,
+        "registered_at": dataset.registered_at,
+    }
+    if percent is not None:
+        summary["percent"] = percent
+    return summary
+
+
+def _make_plan(user, analysis, parent_hash) -> Plan:
+    existing = Dataset.objects.select_related("owner").filter(
+        file_hash=analysis.file_hash, chain_id=settings.CHAIN_ID
+    ).first()
+    if existing:
+        return Plan("duplicate", existing=existing)
+
+    threshold = settings.SIMILARITY_THRESHOLD_PERCENT
+    parent = overlap = None
+    if parent_hash:
+        parent = Dataset.objects.select_related("owner").filter(
+            file_hash=parent_hash, chain_id=settings.CHAIN_ID
+        ).first()
+        if parent is None:
+            raise Refusal("We could not find the dataset you chose as the original.")
+        overlap = similarity.overlap_with(analysis.hashes, parent)
+        # You may update your own dataset as much as you like, but a version of
+        # SOMEONE ELSE'S dataset must really be built on it.
+        if parent.owner_id != user.id and not similarity.is_version_sized(overlap):
+            raise Refusal(
+                f"A version of someone else's dataset must share at least {threshold}% of its rows with it. "
+                f"This file shares {overlap['percent']}%."
+            )
+
+    # Is it mostly the same as some dataset? Then it has to be a version of THAT family.
+    match = similarity.best_match(analysis.hashes)
+    if match:
+        covered = parent is not None and (
+            similarity.family_root(match["dataset"]).id == similarity.family_root(parent).id
+        )
+        if not covered:
+            return Plan("version_required", match=match)
+
+    if parent:
+        return Plan("version", parent=parent, overlap=overlap)
+    return Plan("new")
+
+
+def _prepare(request, serializer_class):
+    form = serializer_class(data=request.data)
+    if not form.is_valid():
+        raise Refusal(_first_error(form.errors))
+    data = form.validated_data
+    try:
+        csvtools.check_size(data["file"].size)
+        analysis = csvtools.analyze(data["file"].read())
+    except csvtools.CsvError as e:
+        raise Refusal(str(e)) from None
+    plan = _make_plan(request.user, analysis, (data.get("parent_hash") or "").lower())
+    return data, analysis, plan
+
+
+def _blocked(plan, user):
+    """The 409 answer for a file that cannot be registered as it is."""
+    if plan.kind == "duplicate":
+        return Refusal(
+            "This exact file is already registered.",
+            status.HTTP_409_CONFLICT,
+            code="duplicate",
+            existing=_dataset_summary(plan.existing, user),
+        ).response()
+    m = plan.match
+    owner = "you" if m["dataset"].owner_id == user.id else notify.display_name(m["dataset"].owner)
+    return Refusal(
+        f"This file shares {m['percent']}% of its rows with \"{m['dataset'].name}\" by {owner}. "
+        "It has to be registered as a new version of it.",
+        status.HTTP_409_CONFLICT,
+        code="version_required",
+        match=_dataset_summary(m["dataset"], user, m["percent"]),
+    ).response()
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+@throttle_classes([CheckThrottle])
+def check_dataset(request):
+    """Look at a file BEFORE registering it: what would happen? Nothing is saved."""
+    try:
+        data, analysis, plan = _prepare(request, UploadSerializer)
+    except Refusal as r:
+        return r.response()
+
+    body = {
+        "file_hash": analysis.file_hash,
+        "row_count": analysis.row_count,
+        "unique_rows": analysis.unique_rows,
+        "status": plan.kind,
+        "can_register": plan.kind in ("new", "version"),
+    }
+    if plan.kind == "duplicate":
+        body["existing"] = _dataset_summary(plan.existing, request.user)
+    elif plan.kind == "version_required":
+        body["match"] = _dataset_summary(plan.match["dataset"], request.user, plan.match["percent"])
+    elif plan.kind == "version":
+        body["parent"] = _dataset_summary(plan.parent, request.user, plan.overlap["percent"])
+    return Response(body)
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+@throttle_classes([RegisterThrottle])
+def register_dataset(request):
+    """Register the uploaded CSV's fingerprint on the blockchain, under the signed-in researcher."""
+    try:
+        data, analysis, plan = _prepare(request, RegisterSerializer)
+    except Refusal as r:
+        return r.response()
+    if plan.kind in ("duplicate", "version_required"):
+        return _blocked(plan, request.user)
+    parent = plan.parent
+
+    try:
+        receipt = chain.register_dataset(
+            analysis.file_hash,
+            data["name"],
+            data["description"],
+            parent_hash=parent.file_hash if parent else chain.ZERO_HASH,
+            row_count=analysis.row_count,
+        )
+    except chain.ChainError as e:
+        if e.code == "exists":
+            # someone registered the same file a moment ago (it is on the chain, not yet in our list)
+            return Refusal("This exact file is already registered.", status.HTTP_409_CONFLICT, code="duplicate").response()
+        http = status.HTTP_503_SERVICE_UNAVAILABLE if e.code == "unavailable" else status.HTTP_400_BAD_REQUEST
+        return Response({"detail": str(e)}, status=http)
+
+    try:
+        with transaction.atomic():
+            dataset = Dataset.objects.create(
+                file_hash=analysis.file_hash,
+                name=data["name"],
+                description=data["description"],
+                owner=request.user,
+                parent=parent,
+                similar_to=parent,
+                similarity_percent=plan.overlap["percent"] if parent and plan.overlap["comparable"] else None,
+                row_count=analysis.row_count,
+                tx_hash=receipt["tx_hash"],
+                block_number=receipt["block_number"],
+                chain_id=receipt["chain_id"],
+                contract_address=receipt["contract_address"],
+                registered_at=datetime.fromtimestamp(receipt["registered_at"], tz=dt_timezone.utc),
+            )
+            RowHash.objects.bulk_create(
+                [RowHash(dataset=dataset, row_index=i, row_hash=h) for i, h in analysis.rows],
+                batch_size=5000,
+            )
+    except Exception:
+        # The chain has it but our database does not. Log everything needed to repair it.
+        logger.exception("Registered on chain but could not save: %s tx=%s", analysis.file_hash, receipt["tx_hash"])
+        return Response(
+            {"detail": "It was registered on the blockchain, but we could not save it to your account. Please contact support."},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+
+    if parent:
+        try:
+            notify.notify_new_version(dataset, parent, similarity.family_root(parent), analysis.hashes, request.user)
+        except Exception:
+            logger.exception("Could not send alerts for %s", dataset.file_hash)
+
+    return Response({"dataset": _dataset_json(dataset)}, status=status.HTTP_201_CREATED)
+
+
+# ---------------------------------------------------------------------------
+# Versions: anyone can see which version a dataset is and what versions exist
+# ---------------------------------------------------------------------------
+
+
+@api_view(["GET"])
+def dataset_versions(request, file_hash):
+    dataset = Dataset.objects.filter(file_hash=file_hash.lower(), chain_id=settings.CHAIN_ID).first()
+    if dataset is None:
+        return Response({"detail": "No record of this dataset."}, status=status.HTTP_404_NOT_FOUND)
+
+    members = similarity.family_members(similarity.family_root(dataset))
+    number = {m.id: n for n, m in enumerate(members, start=1)}
+    me = request.user if getattr(request.user, "is_authenticated", False) else None
+    return Response(
+        {
+            "version": number[dataset.id],
+            "total": len(members),
+            "versions": [
+                {
+                    "version": number[m.id],
+                    "file_hash": m.file_hash,
+                    "name": m.name,
+                    "owner_name": notify.display_name(m.owner),
+                    "mine": bool(me and m.owner_id == me.id),
+                    "registered_at": m.registered_at,
+                    "based_on": number.get(m.parent_id),
+                    "status": m.status,
+                    "is_this": m.id == dataset.id,
+                }
+                for m in members
+            ],
+        }
+    )
