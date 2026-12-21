@@ -4,6 +4,7 @@ import { useAlerts } from '../alerts/context'
 import { api, errorMessage } from '../api/client'
 import { useAuth } from '../auth/context'
 import { short } from '../chain/registry'
+import FileInfo from '../site/FileInfo'
 import { niceDate, timeAgo } from '../site/format'
 import { useToast } from '../site/Toast'
 
@@ -32,6 +33,7 @@ export default function Profile() {
   const [datasetError, setDatasetError] = useState('')
   const [confirmId, setConfirmId] = useState<number | null>(null) // alert waiting for "are you sure?"
   const [busyId, setBusyId] = useState<number | null>(null)
+  const [viewing, setViewing] = useState<string | null>(null) // hash of the dataset whose info card is open
 
   useEffect(() => {
     let cancelled = false
@@ -118,7 +120,12 @@ export default function Profile() {
                     {short(d.file_hash)} · {d.row_count} rows · registered {niceDate(d.registered_at)}
                   </span>
                 </div>
-                <span className={`pill ${d.status === 'active' ? 'pill-ok' : 'pill-warn'}`}>{d.status}</span>
+                <div className="p-side">
+                  <span className={`pill ${d.status === 'active' ? 'pill-ok' : 'pill-warn'}`}>{d.status}</span>
+                  <button type="button" className="btn btn-dark" onClick={() => setViewing(d.file_hash)}>
+                    View file info
+                  </button>
+                </div>
               </li>
             ))}
           </ul>
@@ -176,6 +183,7 @@ export default function Profile() {
           </ul>
         )}
       </div>
+      {viewing && <FileInfo hash={viewing} onClose={() => setViewing(null)} />}
     </section>
   )
 }

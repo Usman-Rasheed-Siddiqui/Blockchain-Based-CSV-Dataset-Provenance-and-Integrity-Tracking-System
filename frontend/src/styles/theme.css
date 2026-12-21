@@ -1891,3 +1891,57 @@ main {
   margin-left: 0;
   flex: none;
 }
+
+
+/* ===================== FILE INFO CARD (opens over the page) ===================== */
+
+.fileinfo-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(26, 28, 30, 0.55);
+  animation: fileinfo-fade 0.2s ease;
+}
+.fileinfo.result {
+  position: relative;
+  width: min(640px, 100%);
+  max-height: min(86vh, 780px);
+  margin: 0;
+  overflow-y: auto;
+  box-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.5);
+  animation: fileinfo-rise 0.25s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.fileinfo h2 {
+  padding-right: 44px;
+}
+.fileinfo-x {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+}
+.p-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 12px;
+}
+@keyframes fileinfo-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes fileinfo-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fileinfo-backdrop,
+  .fileinfo.result {
+    animation: none;
+  }
+}

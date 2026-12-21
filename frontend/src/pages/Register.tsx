@@ -30,6 +30,7 @@ export default function Register() {
   const [check, setCheck] = useState<CheckResult | null>(null)
   const [checking, setChecking] = useState(false)
   const [problem, setProblem] = useState('') // why the file or the hash cannot be used
+  const [unrelated, setUnrelated] = useState(false) // ...because the file is not close enough to be a version
   const [name, setName] = useState('')
   const [nameTouched, setNameTouched] = useState(false)
   const [description, setDescription] = useState('')
@@ -41,6 +42,7 @@ export default function Register() {
     const id = ++latest.current
     setChecking(true)
     setProblem('')
+    setUnrelated(false)
     setCommitError('')
     try {
       const result = await checkDataset(next, parentHash)
@@ -50,6 +52,7 @@ export default function Register() {
       if (id !== latest.current) return
       setCheck(null)
       setProblem(errorMessage(e, 'Could not check the file.'))
+      setUnrelated(axios.isAxiosError(e) && e.response?.data?.code === 'not_related')
     } finally {
       if (id === latest.current) setChecking(false)
     }
@@ -64,6 +67,7 @@ export default function Register() {
     setCheck(null)
     setChecking(false)
     setProblem('')
+    setUnrelated(false)
   }
 
   function chooseFile(next: File) {
@@ -137,6 +141,7 @@ export default function Register() {
     setDescription('')
     setDone(null)
     setProblem('')
+    setUnrelated(false)
     setCommitError('')
   }
 
@@ -270,6 +275,11 @@ export default function Register() {
             <div className="result bad" role="alert">
               <h2>Cannot continue</h2>
               <p>{problem}</p>
+              {unrelated && (
+                <button type="button" className="btn btn-dark" onClick={() => chooseMode('new')}>
+                  Register it as a new dataset instead
+                </button>
+              )}
             </div>
           )}
 
@@ -406,15 +416,13 @@ function CheckCard({
   if (check.status === 'version' && check.parent && check.original) {
     const p = check.parent
     const o = check.original
-    // the owner of the version it is based on, and the owner of the original, are told (never you)
-    const told = [...new Set([p, o].filter(d => !d.mine).map(d => d.owner_name))]
     return (
       <div className="result good" role="status">
         <h2>Ready: version {check.next_version}</h2>
         <p>
-          This will be registered as version {check.next_version} of “{o.name}” ({by(o)}). It is based on version{' '}
-          {p.version}, “{p.name}” ({by(p)}){p.percent !== undefined ? `, with ${p.percent}% of the rows in common` : ''}.
-          {told.length > 0 && ` ${told.join(' and ')} will be notified.`}
+          This will be registered as version {check.next_version} of “{o.name}” ({by(o)}).
+          {p.percent !== undefined && ` ${p.percent}% of its rows are the same as the original.`}
+          {!o.mine && ` ${o.owner_name} will be notified.`}
         </p>
         {facts}
       </div>

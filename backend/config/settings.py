@@ -203,6 +203,11 @@ CSV_MAX_ROWS = 200_000  # every unique row is stored as a 32-byte fingerprint
 # A new file that shares at least this share of its rows with an existing dataset
 # (counted against the smaller file) must be registered as a VERSION of it.
 SIMILARITY_THRESHOLD_PERCENT = 70
+# The other end: a file registered as a VERSION must share at least this share of its
+# rows with at least one existing member of that version family. A file that is less
+# related than this is a different dataset and has to be registered as a new one.
+# This stops endless chains of unrelated "versions".
+VERSION_MIN_PERCENT = 20
 # Files with fewer unique rows than this are too small to compare fairly.
 SIMILARITY_MIN_ROWS = 20
 # Row fingerprints are keyed (HMAC) so a leaked database cannot be used to guess

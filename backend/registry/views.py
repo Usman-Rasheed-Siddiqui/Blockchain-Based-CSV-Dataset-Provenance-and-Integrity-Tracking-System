@@ -282,7 +282,7 @@ class Plan:
     """
 
     kind: str
-    parent: Dataset | None = None  # the version this file will be based on
+    parent: Dataset | None = None  # what the file is based on: always the original (v1)
     overlap: dict | None = None
     match: dict | None = None
     existing: Dataset | None = None
@@ -322,10 +322,12 @@ def _make_plan(user, analysis, parent_hash) -> Plan:
     """
     Two ways in:
       - no parent_hash  -> "register a NEW dataset". Allowed only if the file is not
-                           mostly the same as an existing dataset.
+                           mostly the same as an existing original (v1).
       - parent_hash     -> "register a VERSION". The researcher gives the hash of the
-                           original (v1). We find that dataset's version family and base
-                           the file on the closest version in it.
+                           original (v1) (any version's hash leads to the same family).
+
+    A version is compared with v1 ONLY, and is based on v1. Later versions are never a
+    yardstick, so a family cannot drift step by step into an unrelated file.
     """
     existing = Dataset.objects.select_related("owner").filter(
         file_hash=analysis.file_hash, chain_id=settings.CHAIN_ID
@@ -334,7 +336,9 @@ def _make_plan(user, analysis, parent_hash) -> Plan:
         return Plan("duplicate", existing=existing)
 
     threshold = settings.SIMILARITY_THRESHOLD_PERCENT
-    chosen = parent = overlap = root = numbers = members = None
+    floor = settings.VERSION_MIN_PERCENT
+    parent = overlap = root = numbers = members = None
+    unfit = None  # why the file cannot be a version of this family (raised after the match check below)
     if parent_hash:
         chosen = Dataset.objects.select_related("owner").filter(
             file_hash=parent_hash, chain_id=settings.CHAIN_ID
@@ -344,32 +348,41 @@ def _make_plan(user, analysis, parent_hash) -> Plan:
                 "We could not find a dataset with that hash. Paste the file hash of the original (first) version."
             )
         root, members, numbers = _family(chosen)
-        parent, overlap = similarity.closest_member(analysis.hashes, members, user.id)
-        # You may update your own dataset as much as you like, but a version of
-        # SOMEONE ELSE'S dataset must really be built on it.
-        if parent.owner_id != user.id and not similarity.is_version_sized(overlap):
-            own = [m for m in members if m.owner_id == user.id]
-            if not own:
-                raise Refusal(
-                    f"A version of someone else's dataset must share at least {threshold}% of its rows with it. "
-                    f"This file shares {overlap['percent']}% with its closest version."
+        parent = root
+        overlap = similarity.overlap_with(analysis.hashes, root)
+        # The owner of v1 may add versions with just the `floor`% in common with v1.
+        # Anyone else is building on another person's dataset, so the file has to be
+        # close to it (`threshold`%), every time.
+        if root.owner_id == user.id:
+            if overlap["percent"] < floor:
+                unfit = Refusal(
+                    f"This file shares only {overlap['percent']}% of its rows with the original (v1) of this dataset. "
+                    f"A version has to share at least {floor}% with the original. "
+                    "If it is a different dataset, register it as a new dataset instead.",
+                    code="not_related",
                 )
-            parent = own[-1]  # your newest version in this family
-            overlap = similarity.overlap_with(analysis.hashes, parent)
-
-    # Is it mostly the same as some dataset? Then it has to be a version of THAT family.
-    match = similarity.best_match(analysis.hashes)
-    if match:
-        if root is None or similarity.family_root(match["dataset"]).id != root.id:
-            match_root, _, match_numbers = _family(match["dataset"])
-            return Plan(
-                "version_required",
-                match=match,
-                root=match_root,
-                numbers=match_numbers,
-                total=len(match_numbers),
+        elif not similarity.is_version_sized(overlap):
+            unfit = Refusal(
+                f"A version of someone else's dataset must share at least {threshold}% of its rows with the "
+                f"original (v1), but this file shares {overlap['percent']}%. "
+                "If it is a different dataset, register it as a new dataset instead.",
+                code="not_related",
             )
 
+    # Is it mostly the same as some original? Then it has to be a version of THAT family.
+    match = similarity.best_match(analysis.hashes)
+    if match and (root is None or match["dataset"].id != root.id):
+        match_root, _, match_numbers = _family(match["dataset"])
+        return Plan(
+            "version_required",
+            match=match,
+            root=match_root,
+            numbers=match_numbers,
+            total=len(match_numbers),
+        )
+
+    if unfit:
+        raise unfit
     if parent:
         return Plan("version", parent=parent, overlap=overlap, root=root, numbers=numbers, total=len(members))
     return Plan("new")
