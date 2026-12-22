@@ -29,3 +29,6 @@
 
 # Snapshot cheatcodes output
 /snapshots
+
+# Local deployment records (change on every deploy, only valid for the local test node)
+/ignition/deployments

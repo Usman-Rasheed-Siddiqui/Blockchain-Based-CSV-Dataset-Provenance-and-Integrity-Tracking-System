@@ -1,57 +1,26 @@
-# Sample Hardhat 3 Project (`mocha` and `ethers`)
+# Blockchain (Hardhat 3 + ethers)
 
-This project showcases a Hardhat 3 project using `mocha` for tests and the `ethers` library for Ethereum interactions.
+The smart contract behind Verichain. `DatasetRegistry` is built from small modules:
 
-To learn more about Hardhat 3, please visit the [Getting Started guide](https://hardhat.org/docs/getting-started#getting-started-with-hardhat-3). To share your feedback, join our [Hardhat 3](https://hardhat.org/hardhat3-telegram-group) Telegram group or [open an issue](https://github.com/NomicFoundation/hardhat/issues/new) in our GitHub issue tracker.
+| File | Job |
+| --- | --- |
+| `contracts/core/DatasetStorage.sol` | the saved data (one record per dataset hash) |
+| `contracts/modules/DatasetRegistration.sol` | register a dataset or a new version |
+| `contracts/modules/DatasetLineage.sol` | versions (`parentHash`) |
+| `contracts/modules/DatasetOwnership.sol` | owner checks |
+| `contracts/modules/RowVerification.sol` | check one row against the Merkle root |
+| `contracts/modules/DatasetRevocation.sol` | revoke and reinstate, with a reason |
+| `contracts/libraries/` | Merkle and validation helpers |
 
-## Project Overview
-
-This example project includes:
-
-- A simple Hardhat configuration file.
-- Foundry-compatible Solidity unit tests.
-- TypeScript integration tests using `mocha` and ethers.js
-- Examples demonstrating how to connect to different types of networks, including locally simulating OP mainnet.
-
-## Usage
-
-### Running Tests
-
-To run all the tests in the project, execute the following command:
+## Commands
 
 ```shell
-npx hardhat test
+npx hardhat test                      # run all contract tests
+npx hardhat node                      # start a local test blockchain (forgets everything when stopped)
+npx hardhat ignition deploy ignition/modules/DatasetRegistry.ts --network localhost --reset
 ```
 
-You can also selectively run the Solidity or `mocha` tests:
+`scripts/interact.ts` is a small example that registers and verifies a file from the command line.
 
-```shell
-npx hardhat test solidity
-npx hardhat test mocha
-```
-
-### Make a deployment to Sepolia
-
-This project includes an example Ignition module to deploy the contract. You can deploy this module to a locally simulated chain or to Sepolia.
-
-To run the deployment to a local chain:
-
-```shell
-npx hardhat ignition deploy ignition/modules/Counter.ts
-```
-
-To run the deployment to Sepolia, you need an account with funds to send the transaction. The provided Hardhat configuration includes a Configuration Variable called `SEPOLIA_PRIVATE_KEY`, which you can use to set the private key of the account you want to use.
-
-You can set the `SEPOLIA_PRIVATE_KEY` variable using the `hardhat-keystore` plugin or by setting it as an environment variable.
-
-To set the `SEPOLIA_PRIVATE_KEY` config variable using `hardhat-keystore`:
-
-```shell
-npx hardhat keystore set SEPOLIA_PRIVATE_KEY
-```
-
-After setting the variable, you can run the deployment with the Sepolia network:
-
-```shell
-npx hardhat ignition deploy --network sepolia ignition/modules/Counter.ts
-```
+The compiled contract (`artifacts/`) and the deployment records (`ignition/deployments/`) are rebuilt on every
+compile and deploy, so they are not kept in git.
