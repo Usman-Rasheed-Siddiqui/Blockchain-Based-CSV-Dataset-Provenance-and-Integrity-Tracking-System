@@ -4,6 +4,7 @@ import { datasetVersions, type VersionInfo } from '../api/datasets'
 import { CHAIN } from '../chain/config'
 import { hashFile, verifyOnChain, type VerifyResult } from '../chain/registry'
 import { DatasetFacts, VersionHistory } from '../site/DatasetFacts'
+import WhatChanged from '../site/WhatChanged'
 
 type Status = 'idle' | 'working' | 'done' | 'error'
 
@@ -12,6 +13,7 @@ export default function Verify() {
   const [status, setStatus] = useState<Status>('idle')
   const [dragging, setDragging] = useState(false)
   const [fileName, setFileName] = useState('')
+  const [file, setFile] = useState<File | null>(null)
   const [result, setResult] = useState<VerifyResult | null>(null)
   // remember WHICH file the version list belongs to, so a slow answer can never
   // be shown under a different file
@@ -20,6 +22,7 @@ export default function Verify() {
 
   async function check(file: File) {
     setFileName(file.name)
+    setFile(file)
     setResult(null)
     setVersions(null)
     setError('')
@@ -117,6 +120,8 @@ export default function Verify() {
             <DatasetFacts result={result} info={info} />
 
             {info && <VersionHistory info={info} />}
+
+            {kind === 'missing' && file && <WhatChanged key={result.hash} file={file} />}
 
             {kind === 'missing' && (
               <Link className="btn btn-accent" to="/register">

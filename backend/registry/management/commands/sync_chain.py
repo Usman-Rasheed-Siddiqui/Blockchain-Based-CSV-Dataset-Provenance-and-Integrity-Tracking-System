@@ -60,6 +60,7 @@ class Command(BaseCommand):
                     d.name,
                     d.description,
                     parent_hash=d.parent.file_hash if d.parent else chain.ZERO_HASH,
+                    merkle_root=d.merkle_root or chain.ZERO_HASH,
                     row_count=d.row_count,
                 )
             except chain.ChainError as e:

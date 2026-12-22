@@ -45,6 +45,7 @@ export interface MyDataset {
   status: 'active' | 'revoked'
   registered_at: string
   parent_id: number | null
+  rows_public: boolean
 }
 
 export interface Registered extends MyDataset {
@@ -63,6 +64,10 @@ export interface VersionItem {
   based_on: number | null
   status: 'active' | 'revoked'
   is_this: boolean
+  rows_public: boolean
+  // how this version differs from v1 (null for v1 itself); counts only
+  change: { shared: number; added: number; removed: number; percent: number } | null
+  can_see_changes: boolean // true for the owner of v1: they can open the row-by-row view
 }
 
 export interface VersionInfo {
@@ -85,11 +90,12 @@ export async function checkDataset(file: File, parentHash?: string): Promise<Che
 
 export async function registerDataset(
   file: File,
-  input: { name: string; description: string; parentHash?: string },
+  input: { name: string; description: string; parentHash?: string; rowsPublic?: boolean },
 ): Promise<Registered> {
   const form = fileForm(file, input.parentHash)
   form.append('name', input.name)
   form.append('description', input.description)
+  if (input.rowsPublic) form.append('rows_public', 'true')
   const res = await api.post<{ dataset: Omit<Registered, 'version'>; version: number | null }>('/datasets/', form)
   return { ...res.data.dataset, version: res.data.version }
 }
@@ -108,4 +114,46 @@ export async function datasetVersions(fileHash: string): Promise<VersionInfo | n
     if (axios.isAxiosError(e) && e.response?.status === 404) return null
     throw e
   }
+}
+
+// ---- row details ----
+
+// The public row list of a dataset (only when its owner allowed it).
+export interface PublicRows {
+  salt: string
+  merkle_root: string
+  row_count: number
+  hashes: string[]
+}
+
+export async function publicRows(fileHash: string): Promise<PublicRows | 'not_public' | null> {
+  try {
+    const res = await api.get<PublicRows>(`/datasets/${fileHash}/rows/`)
+    return res.data
+  } catch (e) {
+    if (axios.isAxiosError(e)) {
+      if (e.response?.status === 404) return null
+      if (e.response?.status === 403) return 'not_public'
+    }
+    throw e
+  }
+}
+
+// For the owner of v1 only: how a version differs from the original.
+export interface VersionChanges {
+  version: number
+  name: string
+  original_name: string
+  shared: number
+  percent: number
+  added_count: number
+  removed_count: number
+  added_rows: number[]
+  removed_rows: number[]
+  truncated: boolean
+}
+
+export async function versionChanges(fileHash: string): Promise<VersionChanges> {
+  const res = await api.get<VersionChanges>(`/datasets/${fileHash}/changes/`)
+  return res.data
 }

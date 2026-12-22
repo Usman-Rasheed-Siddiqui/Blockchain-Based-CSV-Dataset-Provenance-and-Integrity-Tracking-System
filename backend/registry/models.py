@@ -37,7 +37,11 @@ class Dataset(models.Model):
         "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="versions"
     )
     row_count = models.PositiveIntegerField(default=0)
-    merkle_root = models.TextField(blank=True)
+    merkle_root = models.TextField(blank=True)  # of the public row list (only when rows_public)
+    # The owner may let anyone see which rows of a file differ from this dataset.
+    # Then we publish a SALTED fingerprint of every row (the salt is random, one per dataset).
+    rows_public = models.BooleanField(default=False)
+    public_salt = models.TextField(blank=True)  # 0x + 32 hex characters
     manifest_cid = models.TextField(blank=True)  # IPFS address of the row-hash manifest
 
     # Where it lives on the blockchain
@@ -133,7 +137,8 @@ class RowHash(models.Model):
         Dataset, on_delete=models.CASCADE, related_name="row_hashes"
     )
     row_index = models.PositiveIntegerField()  # position in the file
-    row_hash = models.BinaryField(max_length=32)  # 32 bytes
+    row_hash = models.BinaryField(max_length=32)  # 32 bytes, keyed (private)
+    public_hash = models.BinaryField(max_length=32, null=True, blank=True)  # salted, only if rows_public
 
     class Meta:
         constraints = [

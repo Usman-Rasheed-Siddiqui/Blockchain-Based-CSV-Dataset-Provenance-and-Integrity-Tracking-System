@@ -34,6 +34,7 @@ export default function Register() {
   const [name, setName] = useState('')
   const [nameTouched, setNameTouched] = useState(false)
   const [description, setDescription] = useState('')
+  const [rowsPublic, setRowsPublic] = useState(false)
   const [busy, setBusy] = useState(false)
   const [commitError, setCommitError] = useState('')
   const [done, setDone] = useState<Registered | null>(null)
@@ -114,6 +115,7 @@ export default function Register() {
         name: name.trim(),
         description: description.trim(),
         parentHash: mode === 'version' ? originalHash : undefined,
+        rowsPublic,
       })
       setDone(dataset)
       toast(dataset.version ? 'Version registered' : 'Dataset registered')
@@ -139,6 +141,7 @@ export default function Register() {
     setName('')
     setNameTouched(false)
     setDescription('')
+    setRowsPublic(false)
     setDone(null)
     setProblem('')
     setUnrelated(false)
@@ -179,6 +182,8 @@ export default function Register() {
             <dd>{niceDate(done.registered_at)}</dd>
             <dt>Block</dt>
             <dd>{done.block_number}</dd>
+            <dt>Row details</dt>
+            <dd>{done.rows_public ? 'Public: anyone can see which rows of a file differ' : 'Private'}</dd>
           </dl>
           <div className="result-actions">
             <Link className="btn btn-dark" to="/profile">
@@ -319,6 +324,26 @@ export default function Register() {
                   }
                   onChange={e => setDescription(e.target.value)}
                 />
+              </label>
+
+              <label className="check-field">
+                <input type="checkbox" checked={rowsPublic} onChange={e => setRowsPublic(e.target.checked)} />
+                <span>
+                  <strong>Allow others to see which rows changed</strong>
+                  <small>
+                    We publish a scrambled fingerprint of every row (never the rows themselves) and save one summary of
+                    them on the blockchain. Anyone can then drop a file on the Verify page and see, in their own
+                    browser, which of its rows differ from this dataset. Leave it unticked if your rows are easy to
+                    guess (for example only yes/no answers or short codes), because someone could test guesses against
+                    the list. It cannot be changed later.
+                  </small>
+                  {mode === 'version' && (
+                    <small className="check-note">
+                      Either way, the owner of the original (v1) can always see how many rows were added or removed in
+                      your version, and their row numbers.
+                    </small>
+                  )}
+                </span>
               </label>
 
               {commitError && (

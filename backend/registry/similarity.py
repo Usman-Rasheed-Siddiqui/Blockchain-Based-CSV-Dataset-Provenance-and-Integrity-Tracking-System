@@ -121,3 +121,27 @@ def family_members(root):
                 members[child.id] = child
                 frontier.append(child.id)
     return sorted(members.values(), key=lambda d: (d.registered_at, d.id))
+
+
+# ---------- what changed between two datasets ----------
+
+
+def row_index_map(dataset_id) -> dict:
+    """{row fingerprint: position in the file} for each unique row of a dataset."""
+    rows = RowHash.objects.filter(dataset_id=dataset_id).values_list("row_hash", "row_index")
+    return {bytes(h): i for h, i in rows}
+
+
+def diff_rows(original: dict, version: dict) -> dict:
+    """
+    Compare a version with its original (both from row_index_map).
+      added   : positions in the version of rows the original does not have
+      removed : positions in the original of rows the version does not have
+    """
+    shared = len(original.keys() & version.keys())
+    return {
+        "shared": shared,
+        "percent": percent(shared, len(version), len(original)),
+        "added": sorted(i for h, i in version.items() if h not in original),
+        "removed": sorted(i for h, i in original.items() if h not in version),
+    }

@@ -1,4 +1,5 @@
 import logging
+import secrets
 from dataclasses import dataclass
 from datetime import datetime, timezone as dt_timezone
 
@@ -15,7 +16,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
 
-from . import chain, csvtools, notify, similarity
+from . import chain, csvtools, merkle, notify, similarity
 from .auth import SESSION_KEY, ResearcherSession
 from .models import Alert, Dataset, Researcher, RowHash
 
@@ -199,6 +200,7 @@ def _dataset_json(d):
         "status": d.status,
         "registered_at": d.registered_at,
         "parent_id": d.parent_id,
+        "rows_public": d.rows_public,
         "tx_hash": d.tx_hash,
         "block_number": d.block_number,
     }
@@ -246,6 +248,8 @@ class RegisterSerializer(UploadSerializer):
         error_messages={"blank": "Please give the dataset a name.", "required": "Please give the dataset a name."},
     )
     description = serializers.CharField(max_length=chain.MAX_DESCRIPTION, required=False, allow_blank=True, default="")
+    # "Allow others to see which rows changed": publish a salted fingerprint of every row
+    rows_public = serializers.BooleanField(required=False, default=False)
 
 
 class RegisterThrottle(UserRateThrottle):
@@ -393,9 +397,10 @@ def _prepare(request, serializer_class):
     if not form.is_valid():
         raise Refusal(_first_error(form.errors))
     data = form.validated_data
+    salt = secrets.token_bytes(16) if data.get("rows_public") else None  # a new random salt per dataset
     try:
         csvtools.check_size(data["file"].size)
-        analysis = csvtools.analyze(data["file"].read())
+        analysis = csvtools.analyze(data["file"].read(), salt)
     except csvtools.CsvError as e:
         raise Refusal(str(e)) from None
     plan = _make_plan(request.user, analysis, (data.get("parent_hash") or "").lower())
@@ -468,12 +473,17 @@ def register_dataset(request):
         return _blocked(plan, request.user)
     parent = plan.parent
 
+    # With the public row list, the chain also keeps one Merkle root of that list, so
+    # nobody (including us) can quietly change the published list later.
+    root = "0x" + merkle.merkle_root(analysis.public_leaves).hex() if analysis.public_rows else chain.ZERO_HASH
+
     try:
         receipt = chain.register_dataset(
             analysis.file_hash,
             data["name"],
             data["description"],
             parent_hash=parent.file_hash if parent else chain.ZERO_HASH,
+            merkle_root=root,
             row_count=analysis.row_count,
         )
     except chain.ChainError as e:
@@ -494,14 +504,18 @@ def register_dataset(request):
                 similar_to=parent,
                 similarity_percent=plan.overlap["percent"] if parent and plan.overlap["comparable"] else None,
                 row_count=analysis.row_count,
+                rows_public=bool(analysis.public_rows),
+                public_salt="0x" + analysis.salt.hex() if analysis.public_rows else "",
+                merkle_root=root if analysis.public_rows else "",
                 tx_hash=receipt["tx_hash"],
                 block_number=receipt["block_number"],
                 chain_id=receipt["chain_id"],
                 contract_address=receipt["contract_address"],
                 registered_at=datetime.fromtimestamp(receipt["registered_at"], tz=dt_timezone.utc),
             )
+            public = dict(analysis.public_rows or [])
             RowHash.objects.bulk_create(
-                [RowHash(dataset=dataset, row_index=i, row_hash=h) for i, h in analysis.rows],
+                [RowHash(dataset=dataset, row_index=i, row_hash=h, public_hash=public.get(i)) for i, h in analysis.rows],
                 batch_size=5000,
             )
     except Exception:
@@ -529,15 +543,37 @@ def register_dataset(request):
 # ---------------------------------------------------------------------------
 
 
+def _row_number(index: int) -> int:
+    """The row's number as a spreadsheet shows it: the header line is row 1, the first data row is row 2."""
+    return index + 2
+
+
 @api_view(["GET"])
 def dataset_versions(request, file_hash):
     dataset = Dataset.objects.filter(file_hash=file_hash.lower(), chain_id=settings.CHAIN_ID).first()
     if dataset is None:
         return Response({"detail": "No record of this dataset."}, status=status.HTTP_404_NOT_FOUND)
 
-    members = similarity.family_members(similarity.family_root(dataset))
+    root = similarity.family_root(dataset)
+    members = similarity.family_members(root)
     number = {m.id: n for n, m in enumerate(members, start=1)}
     me = request.user if getattr(request.user, "is_authenticated", False) else None
+    owner_of_v1 = bool(me and root.owner_id == me.id)
+
+    # How each version differs from v1 (only counts, so it is safe to show to everyone)
+    original_rows = similarity.row_index_map(root.id)
+
+    def change_summary(m):
+        if m.id == root.id:
+            return None
+        d = similarity.diff_rows(original_rows, similarity.row_index_map(m.id))
+        return {
+            "shared": d["shared"],
+            "added": len(d["added"]),
+            "removed": len(d["removed"]),
+            "percent": d["percent"],
+        }
+
     return Response(
         {
             "version": number[dataset.id],
@@ -553,8 +589,84 @@ def dataset_versions(request, file_hash):
                     "based_on": number.get(m.parent_id),
                     "status": m.status,
                     "is_this": m.id == dataset.id,
+                    "rows_public": m.rows_public,
+                    "change": change_summary(m),
+                    "can_see_changes": owner_of_v1 and m.id != root.id,
                 }
                 for m in members
             ],
+        }
+    )
+
+
+MAX_LISTED_ROWS = 2000
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def dataset_changes(request, file_hash):
+    """
+    For the owner of the ORIGINAL (v1) only: which rows of a version are new and which rows
+    of v1 are missing from it. Row numbers only, because we never keep the rows themselves.
+    This works for every version, whether or not its owner allowed public row details.
+    """
+    dataset = Dataset.objects.select_related("parent").filter(file_hash=file_hash.lower(), chain_id=settings.CHAIN_ID).first()
+    if dataset is None:
+        return Response({"detail": "No record of this dataset."}, status=status.HTTP_404_NOT_FOUND)
+    if not dataset.parent_id:
+        return Response(
+            {"detail": "This is the original (v1). Pick a version to see how it differs."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    root, members, numbers = _family(dataset)
+    if root.owner_id != request.user.id:
+        return Response(
+            {"detail": "Only the owner of the original (v1) can see this."}, status=status.HTTP_403_FORBIDDEN
+        )
+
+    d = similarity.diff_rows(similarity.row_index_map(root.id), similarity.row_index_map(dataset.id))
+    added = [_row_number(i) for i in d["added"]]
+    removed = [_row_number(i) for i in d["removed"]]
+    return Response(
+        {
+            "version": numbers[dataset.id],
+            "name": dataset.name,
+            "original_name": root.name,
+            "shared": d["shared"],
+            "percent": d["percent"],
+            "added_count": len(added),
+            "removed_count": len(removed),
+            "added_rows": added[:MAX_LISTED_ROWS],  # row numbers in the version's own file
+            "removed_rows": removed[:MAX_LISTED_ROWS],  # row numbers in v1's file
+            "truncated": len(added) > MAX_LISTED_ROWS or len(removed) > MAX_LISTED_ROWS,
+        }
+    )
+
+
+@api_view(["GET"])
+def dataset_rows(request, file_hash):
+    """
+    The public row list of a dataset whose owner allowed it: the random salt and one salted
+    fingerprint per unique row. The browser checks the list against the Merkle root on the
+    blockchain, then compares its own file with it. Nothing is uploaded.
+    """
+    dataset = Dataset.objects.filter(file_hash=file_hash.lower(), chain_id=settings.CHAIN_ID).first()
+    if dataset is None:
+        return Response({"detail": "No record of this dataset."}, status=status.HTTP_404_NOT_FOUND)
+    if not dataset.rows_public:
+        return Response(
+            {"detail": "The owner of this dataset has not made its row details public.", "code": "not_public"},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    leaves = sorted(
+        bytes(h)
+        for h in RowHash.objects.filter(dataset=dataset, public_hash__isnull=False).values_list("public_hash", flat=True)
+    )
+    return Response(
+        {
+            "salt": dataset.public_salt,
+            "merkle_root": dataset.merkle_root,
+            "row_count": dataset.row_count,
+            "hashes": ["0x" + h.hex() for h in leaves],
         }
     )
