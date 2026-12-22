@@ -1086,6 +1086,57 @@ h3 {
   word-break: break-all;
 }
 
+/* switch between "Upload a file" and "Enter a hash" */
+.modes {
+  display: flex;
+  max-width: 640px;
+  margin-bottom: 14px;
+  border: 1px solid #b9bcbf;
+  background: #fff;
+}
+.modes button {
+  flex: 1;
+  padding: 12px 10px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--body);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  transition: background-color 0.2s, color 0.2s;
+}
+.modes button + button {
+  border-left: 1px solid #b9bcbf;
+}
+.modes button:hover {
+  background: #f3fcfe;
+}
+.modes button[aria-selected='true'] {
+  background: var(--head);
+  color: #fff;
+}
+.modes button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -4px;
+}
+.hash-form {
+  max-width: 640px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 18px;
+}
+.hash-form .field {
+  width: 100%;
+}
+.hash-form .btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .result {
   max-width: 640px;
   margin-top: 24px;
