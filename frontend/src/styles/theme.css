@@ -2032,7 +2032,7 @@ main {
   color: var(--accent-border);
 }
 .v-main {
-  flex: 1;
+  flex: 1 1 170px; /* on a narrow screen the pills wrap below instead of squeezing the name */
   min-width: 0;
 }
 .v-main strong {
