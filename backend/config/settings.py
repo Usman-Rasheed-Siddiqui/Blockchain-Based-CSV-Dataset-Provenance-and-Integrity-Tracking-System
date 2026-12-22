@@ -243,6 +243,14 @@ DEFAULT_FROM_EMAIL = _mail_setting(
 # Send alert emails in the background, so a slow mail server never slows down a
 # registration. (Tests send immediately, so they can check the result.)
 EMAIL_IN_BACKGROUND = 'test' not in sys.argv
+# --- IPFS (Pinata): a public "manifest" file per dataset ---
+# Without PINATA_JWT nothing is uploaded and datasets are registered without a manifest
+# (fine while developing). With it, registration uploads the manifest first and the
+# blockchain then points to it. Tests never upload anything, whatever is in .env.
+PINATA_JWT = '' if 'test' in sys.argv else _mail_setting('PINATA_JWT')
+# the gateway is the web address people read files from, like "your-name-123.mypinata.cloud"
+PINATA_GATEWAY = _mail_setting('PINATA_GATEWAY').replace('https://', '').replace('http://', '').strip('/')
+
 # Used for links inside emails.
 FRONTEND_URL = os.environ.get('FRONTEND_URL') or _env.get('FRONTEND_URL', 'http://localhost:5173')
 

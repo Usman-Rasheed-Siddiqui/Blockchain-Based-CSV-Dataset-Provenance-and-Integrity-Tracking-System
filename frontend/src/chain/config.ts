@@ -18,3 +18,13 @@ export const REGISTRY_ABI = [
   `function verifyDataset(bytes32 _datasetHash) view returns (bool exists, bool revoked, ${DATASET} dataset)`,
   'function isRegistered(bytes32 _datasetHash) view returns (bool)',
 ]
+
+// Where IPFS files are read from. Your own Pinata gateway comes first: it is PINATA_GATEWAY in the
+// main .env (the same value the backend uses, like "your-name-123.mypinata.cloud"). The free public
+// gateways after it are only a backup, because they are slow and limit how often you can ask.
+const asOrigin = (g: string) => (/^https?:\/\//.test(g) ? g : `https://${g}`).replace(/\/+$/, '')
+export const IPFS_GATEWAYS: string[] = [
+  ...(__PINATA_GATEWAY__ ? [asOrigin(__PINATA_GATEWAY__)] : []),
+  'https://ipfs.io',
+  'https://dweb.link',
+]

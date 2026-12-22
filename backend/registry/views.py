@@ -16,7 +16,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
 
-from . import chain, csvtools, merkle, notify, similarity
+from . import chain, csvtools, ipfs, merkle, notify, similarity
 from .auth import SESSION_KEY, ResearcherSession
 from .models import Alert, Dataset, Researcher, RowHash
 
@@ -204,6 +204,7 @@ def _dataset_json(d):
         "registered_at": d.registered_at,
         "parent_id": d.parent_id,
         "rows_public": d.rows_public,
+        "manifest_cid": d.manifest_cid,
         "tx_hash": d.tx_hash,
         "block_number": d.block_number,
     }
@@ -323,6 +324,20 @@ def _family(dataset):
     root = similarity.family_root(dataset)
     members = similarity.family_members(root)
     return root, members, {m.id: n for n, m in enumerate(members, start=1)}
+
+
+def _may_see_changes(me, root, version):
+    """
+    Who may see which rows a version changed, compared with v1 (`me` is None for visitors):
+      - the owner of v1: always, for every version
+      - anyone else: only if v1 was registered with "allow others to see which rows changed",
+        and then the version's own owner, or everybody if that version allowed it too
+    """
+    if me and root.owner_id == me.id:
+        return True
+    if not root.rows_public:
+        return False
+    return bool(version.rows_public or (me and version.owner_id == me.id))
 
 
 def _make_plan(user, analysis, parent_hash) -> Plan:
@@ -460,6 +475,8 @@ def check_dataset(request):
         )
         body["original"] = _dataset_summary(plan.root, request.user, version=1)
         body["next_version"] = plan.total + 1  # the number this file will get
+        # v1's choice rules the whole family: if v1 said no, a version cannot say yes
+        body["rows_public_allowed"] = plan.root.rows_public
     return Response(body)
 
 
@@ -476,9 +493,39 @@ def register_dataset(request):
         return _blocked(plan, request.user)
     parent = plan.parent
 
+    # "Which rows changed" compares a version with v1, so it needs v1's permission. A version
+    # cannot publish its row list when the owner of v1 did not allow it for v1.
+    if parent and analysis.public_rows and not plan.root.rows_public:
+        return Refusal(
+            "The owner of the original (v1) has not allowed others to see which rows changed, "
+            "so it cannot be turned on for a version.",
+            code="rows_not_allowed",
+        ).response()
+
     # With the public row list, the chain also keeps one Merkle root of that list, so
     # nobody (including us) can quietly change the published list later.
     root = "0x" + merkle.merkle_root(analysis.public_leaves).hex() if analysis.public_rows else chain.ZERO_HASH
+
+    # The public information sheet (manifest) goes to IPFS FIRST: the chain can only be told
+    # its address while registering. If IPFS fails we stop here, so nothing is half-registered.
+    manifest_cid = ""
+    if ipfs.enabled():
+        try:
+            manifest_cid = ipfs.pin_manifest(
+                ipfs.build_manifest(
+                    file_hash=analysis.file_hash,
+                    name=data["name"],
+                    description=data["description"],
+                    row_count=analysis.row_count,
+                    parent_hash=parent.file_hash if parent else None,
+                    merkle_root=root if analysis.public_rows else None,
+                    salt="0x" + analysis.salt.hex() if analysis.public_rows else None,
+                    public_hashes=analysis.public_leaves if analysis.public_rows else None,
+                )
+            )
+        except ipfs.IpfsError as e:
+            logger.error("IPFS upload failed for %s: %s", analysis.file_hash, e)
+            return Response({"detail": str(e)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
     try:
         receipt = chain.register_dataset(
@@ -488,6 +535,7 @@ def register_dataset(request):
             parent_hash=parent.file_hash if parent else chain.ZERO_HASH,
             merkle_root=root,
             row_count=analysis.row_count,
+            manifest_uri=ipfs.uri(manifest_cid) if manifest_cid else "",
         )
     except chain.ChainError as e:
         if e.code == "exists":
@@ -510,6 +558,7 @@ def register_dataset(request):
                 rows_public=bool(analysis.public_rows),
                 public_salt="0x" + analysis.salt.hex() if analysis.public_rows else "",
                 merkle_root=root if analysis.public_rows else "",
+                manifest_cid=manifest_cid,
                 tx_hash=receipt["tx_hash"],
                 block_number=receipt["block_number"],
                 chain_id=receipt["chain_id"],
@@ -705,7 +754,7 @@ def dataset_versions(request, file_hash):
                     "is_this": m.id == dataset.id,
                     "rows_public": m.rows_public,
                     "change": change_summary(m),
-                    "can_see_changes": owner_of_v1 and m.id != root.id,
+                    "can_see_changes": m.id != root.id and _may_see_changes(me, root, m),
                 }
                 for m in members
             ],
@@ -717,12 +766,10 @@ MAX_LISTED_ROWS = 2000
 
 
 @api_view(["GET"])
-@permission_classes([IsAuthenticated])
 def dataset_changes(request, file_hash):
     """
-    For the owner of the ORIGINAL (v1) only: which rows of a version are new and which rows
-    of v1 are missing from it. Row numbers only, because we never keep the rows themselves.
-    This works for every version, whether or not its owner allowed public row details.
+    Which rows of a version are new and which rows of v1 are missing from it. Row numbers
+    only, because we never keep the rows themselves. Who may ask: see _may_see_changes.
     """
     dataset = Dataset.objects.select_related("parent").filter(file_hash=file_hash.lower(), chain_id=settings.CHAIN_ID).first()
     if dataset is None:
@@ -733,9 +780,12 @@ def dataset_changes(request, file_hash):
             status=status.HTTP_400_BAD_REQUEST,
         )
     root, members, numbers = _family(dataset)
-    if root.owner_id != request.user.id:
+    me = request.user if getattr(request.user, "is_authenticated", False) else None
+    if not _may_see_changes(me, root, dataset):
+        whose = "the original (v1)" if not root.rows_public else "this version"
         return Response(
-            {"detail": "Only the owner of the original (v1) can see this."}, status=status.HTTP_403_FORBIDDEN
+            {"detail": f"The owner of {whose} has not allowed others to see which rows changed."},
+            status=status.HTTP_403_FORBIDDEN,
         )
 
     d = similarity.diff_rows(similarity.row_index_map(root.id), similarity.row_index_map(dataset.id))
@@ -767,7 +817,8 @@ def dataset_rows(request, file_hash):
     dataset = Dataset.objects.filter(file_hash=file_hash.lower(), chain_id=settings.CHAIN_ID).first()
     if dataset is None:
         return Response({"detail": "No record of this dataset."}, status=status.HTTP_404_NOT_FOUND)
-    if not dataset.rows_public:
+    # a version's list is only public if the original's owner allowed it too
+    if not (dataset.rows_public and similarity.family_root(dataset).rows_public):
         return Response(
             {"detail": "The owner of this dataset has not made its row details public.", "code": "not_public"},
             status=status.HTTP_403_FORBIDDEN,

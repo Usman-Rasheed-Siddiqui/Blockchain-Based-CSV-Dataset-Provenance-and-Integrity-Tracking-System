@@ -1,6 +1,7 @@
 import axios from 'axios'
 import { useState } from 'react'
 import { publicRows } from '../api/datasets'
+import { fetchManifest } from '../chain/manifest'
 import { short, verifyOnChain } from '../chain/registry'
 import { compareRows, merkleRoot, readRows, type RowComparison } from '../chain/rows'
 
@@ -13,7 +14,7 @@ const SHOWN = 25
 
 type Outcome =
   | { kind: 'problem'; message: string }
-  | { kind: 'done'; name: string; hash: string; cmp: RowComparison }
+  | { kind: 'done'; name: string; hash: string; cmp: RowComparison; source: 'ipfs' | 'server' }
 
 const clip = (s: string, n = 140) => (s.length > n ? `${s.slice(0, n)}…` : s)
 
@@ -32,15 +33,31 @@ export default function WhatChanged({ file }: { file: File }) {
     const problem = (message: string) => setOutcome({ kind: 'problem', message })
     try {
       const wanted = hash.toLowerCase()
-      const list = await publicRows(wanted)
-      if (list === null) return problem('We have no record of a dataset with that hash.')
-      if (list === 'not_public')
-        return problem('The owner of that dataset has not allowed others to see which rows changed.')
-
-      // Is this list really the one the blockchain remembers? The root on the chain is the proof.
       const onChain = await verifyOnChain(wanted)
       if (!onChain.exists || !onChain.dataset) return problem('That dataset is not on the blockchain.')
       const chainRoot = onChain.dataset.merkleRoot
+
+      // Where does the row list come from? IPFS first: the blockchain points to the dataset's
+      // public information sheet there, so this works even if our server is down. If IPFS
+      // cannot be reached (or the dataset has no sheet), our server gives the same list.
+      let list: { salt: string; hashes: string[] } | null = null
+      let source: 'ipfs' | 'server' = 'ipfs'
+      const manifest = onChain.dataset.manifestURI ? await fetchManifest(onChain.dataset.manifestURI, wanted) : null
+      if (manifest) {
+        if (!manifest.rowDetails)
+          return problem('The owner of that dataset has not allowed others to see which rows changed.')
+        list = { salt: manifest.rowDetails.salt, hashes: manifest.rowDetails.rowHashes }
+      } else {
+        source = 'server'
+        const fromServer = await publicRows(wanted)
+        if (fromServer === null) return problem('We have no record of a dataset with that hash.')
+        if (fromServer === 'not_public')
+          return problem('The owner of that dataset has not allowed others to see which rows changed.')
+        list = { salt: fromServer.salt, hashes: fromServer.hashes }
+      }
+
+      // Is this list really the one the blockchain remembers? The root on the chain is the proof,
+      // wherever the list came from.
       if (!chainRoot || merkleRoot(list.hashes).toLowerCase() !== chainRoot.toLowerCase())
         return problem(
           'The row list we received does not match the fingerprint saved on the blockchain, so it cannot be trusted. Nothing was compared.',
@@ -48,7 +65,13 @@ export default function WhatChanged({ file }: { file: File }) {
 
       const { rows } = readRows(new Uint8Array(await file.arrayBuffer()))
       if (rows.length === 0) return problem('Your file has no data rows to compare.')
-      setOutcome({ kind: 'done', name: onChain.dataset.name, hash: wanted, cmp: compareRows(rows, list.salt, list.hashes) })
+      setOutcome({
+        kind: 'done',
+        name: onChain.dataset.name,
+        hash: wanted,
+        cmp: compareRows(rows, list.salt, list.hashes),
+        source,
+      })
     } catch (e) {
       problem(
         axios.isAxiosError(e)
@@ -115,7 +138,7 @@ export default function WhatChanged({ file }: { file: File }) {
               <p className="versions-note">
                 Rows in your file that are not in the registered dataset (row 1 is the header line):
               </p>
-              <ul className="diff-rows">
+              <ul className="diff-rows" tabIndex={0} aria-label="Rows that differ (scrollable list)">
                 {shownRows.map(r => (
                   <li key={r.number}>
                     <span className="v-num">row {r.number}</span>
@@ -131,6 +154,9 @@ export default function WhatChanged({ file }: { file: File }) {
             </>
           )}
           <p className="versions-note">
+            {outcome.source === 'ipfs'
+              ? 'The row list was read from IPFS and checked against the blockchain. '
+              : 'The row list was read from our server and checked against the blockchain. '}
             We only keep fingerprints, so we cannot show what a changed row used to say. A row that was edited counts as
             one different row and one missing row.
           </p>

@@ -2,7 +2,14 @@ import axios from 'axios'
 import { useRef, useState, type DragEvent } from 'react'
 import { Link } from 'react-router'
 import { errorMessage } from '../api/client'
-import { checkDataset, registerDataset, type CheckResult, type Registered } from '../api/datasets'
+import {
+  checkDataset,
+  datasetVersions,
+  registerDataset,
+  type CheckResult,
+  type Registered,
+  type VersionInfo,
+} from '../api/datasets'
 import { short } from '../chain/registry'
 import Copy from '../site/Copy'
 import { niceDate } from '../site/format'
@@ -18,6 +25,29 @@ const HASH = /^0x[0-9a-fA-F]{64}$/
 //   version  -> an updated version of a registered dataset (needs the original's hash)
 type Mode = 'new' | 'version'
 
+// What we found out about the hash typed into "Hash of the original dataset":
+// we look it up by ourselves the moment it is complete.
+type Lookup =
+  | { state: 'idle' }
+  | { state: 'searching' }
+  | { state: 'found'; info: VersionInfo }
+  | { state: 'missing' }
+  | { state: 'failed' }
+
+const HASH_LENGTH = 66 // "0x" and then 64 letters and numbers
+
+// Tells the researcher, while typing, what is wrong with the hash so far (null = nothing wrong yet).
+function hashProblem(hash: string): string | null {
+  if (!hash) return null
+  if (hash !== '0' && !/^0x[0-9a-fA-F]*$/.test(hash))
+    return 'Please enter a correct hash: it starts with 0x and then has only the numbers 0 to 9 and the letters a to f.'
+  if (hash.length < HASH_LENGTH)
+    return `Too short: ${hash.length} of ${HASH_LENGTH} characters. A hash is 0x followed by 64 letters and numbers. Please enter a correct hash.`
+  if (hash.length > HASH_LENGTH)
+    return `Too long: ${hash.length} characters, but a hash has ${HASH_LENGTH} (0x followed by 64 letters and numbers). Please enter a correct hash.`
+  return null
+}
+
 export default function Register() {
   const toast = useToast()
   const input = useRef<HTMLInputElement>(null)
@@ -25,6 +55,8 @@ export default function Register() {
 
   const [mode, setMode] = useState<Mode>('new')
   const [originalHash, setOriginalHash] = useState('')
+  const [lookup, setLookup] = useState<Lookup>({ state: 'idle' })
+  const lookupId = useRef(0) // to ignore answers to out-of-date lookups
   const [dragging, setDragging] = useState(false)
   const [file, setFile] = useState<File | null>(null)
   const [check, setCheck] = useState<CheckResult | null>(null)
@@ -86,9 +118,25 @@ export default function Register() {
     analyse(file, next, originalHash)
   }
 
+  // Look the original up as soon as its hash is complete, so the researcher sees at once
+  // which dataset it is (or that there is none), without pressing anything.
+  async function findOriginal(hash: string) {
+    const id = ++lookupId.current
+    if (!HASH.test(hash)) return void setLookup({ state: 'idle' })
+    setLookup({ state: 'searching' })
+    try {
+      const info = await datasetVersions(hash.toLowerCase())
+      if (id === lookupId.current) setLookup(info ? { state: 'found', info } : { state: 'missing' })
+    } catch {
+      if (id === lookupId.current) setLookup({ state: 'failed' })
+    }
+  }
+
   function changeHash(value: string) {
-    const hash = value.trim()
+    let hash = value.trim()
+    if (/^[0-9a-fA-F]{64}$/.test(hash)) hash = `0x${hash}` // a hash pasted without its 0x
     setOriginalHash(hash)
+    void findOriginal(hash)
     analyse(file, 'version', hash)
   }
 
@@ -96,6 +144,7 @@ export default function Register() {
   function useOriginal(hash: string) {
     setMode('version')
     setOriginalHash(hash)
+    void findOriginal(hash)
     analyse(file, 'version', hash)
   }
 
@@ -115,7 +164,7 @@ export default function Register() {
         name: name.trim(),
         description: description.trim(),
         parentHash: mode === 'version' ? originalHash : undefined,
-        rowsPublic,
+        rowsPublic: rowsPublic && !rowsLocked,
       })
       setDone(dataset)
       toast(dataset.version ? 'Version registered' : 'Dataset registered')
@@ -134,6 +183,8 @@ export default function Register() {
 
   function startOver() {
     latest.current++
+    lookupId.current++
+    setLookup({ state: 'idle' })
     setFile(null)
     setCheck(null)
     setMode('new')
@@ -149,8 +200,10 @@ export default function Register() {
   }
 
   const wanted = mode === 'version' ? 'version' : 'new'
+  // v1's choice rules its versions: if v1 did not allow it, the box stays unticked
+  const rowsLocked = mode === 'version' && check?.rows_public_allowed === false
   const canSlide = Boolean(file && check?.can_register && check.status === wanted && name.trim())
-  const hashLooksWrong = mode === 'version' && originalHash !== '' && !HASH.test(originalHash)
+  const hashMessage = mode === 'version' ? hashProblem(originalHash) : null
 
   return (
     <section className="page-hero register">
@@ -218,28 +271,33 @@ export default function Register() {
           </div>
 
           {mode === 'version' && (
-            <label className="field original-field">
-              <span>Hash of the original dataset (v1)</span>
-              <input
-                type="text"
-                value={originalHash}
-                placeholder="0x…"
-                spellCheck={false}
-                autoComplete="off"
-                aria-invalid={hashLooksWrong}
-                onChange={e => changeHash(e.target.value)}
-              />
-              {hashLooksWrong ? (
-                <small className="field-error">
-                  A file hash starts with 0x followed by 64 letters and numbers. Check that you copied all of it.
-                </small>
-              ) : (
-                <small>
-                  Paste the file hash of the first version. You can copy it from the version history on the Verify page,
-                  or from your profile if it is your own dataset.
-                </small>
-              )}
-            </label>
+            <>
+              <label className="field original-field">
+                <span>Hash of the original dataset (v1)</span>
+                <input
+                  type="text"
+                  value={originalHash}
+                  placeholder="0x…"
+                  spellCheck={false}
+                  autoComplete="off"
+                  aria-invalid={hashMessage !== null}
+                  onChange={e => changeHash(e.target.value)}
+                />
+                {hashMessage ? (
+                  <small className="field-error" role="alert">
+                    {hashMessage}
+                  </small>
+                ) : (
+                  lookup.state === 'idle' && (
+                    <small>
+                      Paste the file hash of the first version. You can copy it from the version history on the Verify
+                      page, or from your profile if it is your own dataset.
+                    </small>
+                  )
+                )}
+              </label>
+              <OriginalStatus lookup={lookup} onRetry={() => void findOriginal(originalHash)} />
+            </>
           )}
 
           <div
@@ -276,7 +334,7 @@ export default function Register() {
             </span>
           </div>
 
-          {problem && (
+          {problem && !(mode === 'version' && lookup.state === 'missing') && (
             <div className="result bad" role="alert">
               <h2>Cannot continue</h2>
               <p>{problem}</p>
@@ -326,22 +384,37 @@ export default function Register() {
                 />
               </label>
 
-              <label className="check-field">
-                <input type="checkbox" checked={rowsPublic} onChange={e => setRowsPublic(e.target.checked)} />
+              <label className={`check-field${rowsLocked ? ' locked' : ''}`}>
+                <input
+                  type="checkbox"
+                  checked={rowsPublic && !rowsLocked}
+                  disabled={rowsLocked}
+                  onChange={e => setRowsPublic(e.target.checked)}
+                />
                 <span>
                   <strong>Allow others to see which rows changed</strong>
-                  <small>
-                    We publish a scrambled fingerprint of every row (never the rows themselves) and save one summary of
-                    them on the blockchain. Anyone can then drop a file on the Verify page and see, in their own
-                    browser, which of its rows differ from this dataset. Leave it unticked if your rows are easy to
-                    guess (for example only yes/no answers or short codes), because someone could test guesses against
-                    the list. It cannot be changed later.
-                  </small>
-                  {mode === 'version' && (
+                  {rowsLocked ? (
                     <small className="check-note">
-                      Either way, the owner of the original (v1) can always see how many rows were added or removed in
-                      your version, and their row numbers.
+                      Not ticked, and it cannot be: {check?.original?.mine ? 'you' : 'the owner of the original (v1)'}{' '}
+                      did not allow this for the original. So {check?.original?.mine ? 'only you' : 'only they'} can see
+                      which rows changed in this version.
                     </small>
+                  ) : (
+                    <>
+                      <small>
+                        We publish a scrambled fingerprint of every row (never the rows themselves) and save one summary
+                        of them on the blockchain. Anyone can then drop a file on the Verify page and see, in their own
+                        browser, which of its rows differ from this dataset. Leave it unticked if your rows are easy to
+                        guess (for example only yes/no answers or short codes), because someone could test guesses
+                        against the list. It cannot be changed later.
+                      </small>
+                      {mode === 'version' && (
+                        <small className="check-note">
+                          Either way, you and the owner of the original (v1) can see the row numbers that changed in your
+                          version. Tick it to let everyone else see them too.
+                        </small>
+                      )}
+                    </>
                   )}
                 </span>
               </label>
@@ -369,6 +442,58 @@ export default function Register() {
 }
 
 // The box that says what will happen to the chosen file.
+// Right under the hash box: which dataset is that hash? (shown the moment the hash is complete)
+function OriginalStatus({ lookup, onRetry }: { lookup: Lookup; onRetry: () => void }) {
+  if (lookup.state === 'idle') return null
+  if (lookup.state === 'searching')
+    return (
+      <div className="hash-status" role="status">
+        <small>Looking for this dataset…</small>
+      </div>
+    )
+  if (lookup.state === 'missing')
+    return (
+      <div className="hash-status bad" role="alert">
+        <strong>No dataset found</strong>
+        <p>No registered dataset has this hash. Check that you copied the hash of the original dataset.</p>
+      </div>
+    )
+  if (lookup.state === 'failed')
+    return (
+      <div className="hash-status bad" role="alert">
+        <strong>Could not look it up</strong>
+        <p>We could not reach the server just now. Please try again in a moment.</p>
+        <button type="button" className="btn btn-dark" onClick={onRetry}>
+          Try again
+        </button>
+      </div>
+    )
+
+  const { info } = lookup
+  const original = info.versions.find(v => v.version === 1) ?? info.versions[0]
+  const pasted = info.versions.find(v => v.is_this)
+  return (
+    <div className="hash-status good" role="status">
+      <small>Original dataset found</small>
+      <strong>{original.name}</strong>
+      <small>
+        by {original.owner_name}
+        {original.mine ? ' (you)' : ''} · registered {niceDate(original.registered_at)} ·{' '}
+        {info.total === 1 ? '1 version so far' : `${info.total} versions so far`}
+      </small>
+      {pasted && pasted.version !== 1 && (
+        <p>
+          The hash you pasted is version {pasted.version}. Your file will be registered as a new version based on the
+          original (v1) shown here.
+        </p>
+      )}
+      {original.status === 'revoked' && (
+        <p>This dataset is revoked at the moment, but you can still register a version of it.</p>
+      )}
+    </div>
+  )
+}
+
 function CheckCard({
   check,
   mode,

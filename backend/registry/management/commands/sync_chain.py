@@ -8,7 +8,7 @@ database keeps the datasets. After redeploying the contract, run:
 
 It writes every dataset that is in the database but missing on the chain, oldest first
 (so a version's original is always written before it), with the same name,
-description, row count and parent. The database row is updated with the new
+description, row count, parent and IPFS manifest (made now if it has none yet). The database row is updated with the new
 transaction, block and contract. It also makes the chain agree with the database about
 revoked datasets (revoking again, or reinstating, where they differ). Anything else the
 chain already knows is left alone.
@@ -19,7 +19,7 @@ Note: the chain's own "registered" time becomes the time of this re-save.
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
-from registry import chain
+from registry import chain, ipfs
 from registry.models import Dataset
 
 
@@ -57,6 +57,10 @@ class Command(BaseCommand):
                         self.stdout.write(f"would write: {d.name}" + (" (and revoke it)" if want_revoked else ""))
                         done += 1
                         continue
+                    # keep (or, if it has none yet, make) the public manifest on IPFS
+                    if not d.manifest_cid and ipfs.enabled():
+                        d.manifest_cid = ipfs.pin_manifest(ipfs.manifest_for(d))
+                        d.save(update_fields=["manifest_cid"])
                     receipt = chain.register_dataset(
                         d.file_hash,
                         d.name,
@@ -64,6 +68,7 @@ class Command(BaseCommand):
                         parent_hash=d.parent.file_hash if d.parent else chain.ZERO_HASH,
                         merkle_root=d.merkle_root or chain.ZERO_HASH,
                         row_count=d.row_count,
+                        manifest_uri=ipfs.uri(d.manifest_cid) if d.manifest_cid else "",
                     )
                     d.tx_hash = receipt["tx_hash"]
                     d.block_number = receipt["block_number"]
@@ -86,7 +91,7 @@ class Command(BaseCommand):
                     done += 1
                 else:
                     skipped += 1
-            except chain.ChainError as e:
+            except (chain.ChainError, ipfs.IpfsError) as e:
                 raise CommandError(f"Stopped at “{d.name}”: {e}") from e
 
         verb = "would be changed" if dry else "changed"

@@ -6,7 +6,8 @@ on the Verify page, or paste a hash, to check that it is registered and has not 
 - **Versions:** a changed dataset must be registered as a version of the original (v1). Near-copies of an existing
   dataset are refused as new datasets (similarity check, 70% rule), and the owner of v1 is alerted about new versions.
 - **Row details:** an owner may allow others to see which rows of a file differ (salted row fingerprints and a Merkle
-  root). The owner of v1 can always see what changed in any version.
+  root). The owner of v1 can always see what changed in any version. If v1 did not allow it, no version can turn it on;
+  if v1 did, each version owner sees their own changes and chooses whether everyone else may see them.
 - **Revoke:** an owner can withdraw a dataset with a reason and reinstate it at any time. The full history stays on the
   chain.
 - **No wallets for users:** researchers sign in with Google. The server signs all blockchain writes with its own key.
@@ -68,6 +69,13 @@ in the `EMAIL_HOST…` lines in `.env` (see `.env.example`), then check them wit
 cd backend
 .venv\Scripts\python.exe manage.py send_test_email you@example.com
 ```
+
+## IPFS manifests
+
+Every dataset gets a small public information sheet on IPFS (stored with Pinata). It holds the name, row count and
+hashes, and the salted row fingerprints only if the owner allowed it. Its address is saved on the blockchain. Put
+`PINATA_JWT` and `PINATA_GATEWAY` in the main `.env` (the website reads the gateway from there too), then check with
+`manage.py check_pinata`.
 
 ## Tests
 

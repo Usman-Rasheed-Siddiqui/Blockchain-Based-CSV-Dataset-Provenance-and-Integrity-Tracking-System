@@ -145,12 +145,52 @@ class OwnerOfV1SeesChanges(Base):
         self.assertEqual(body["added_rows"], list(range(92, 102)))  # the last 10 rows of the new file
         self.assertFalse(body["truncated"])
 
-    def test_nobody_else_can_see_it_not_even_the_maker_of_the_version(self):
-        self.assertEqual(self.changes(self.client).status_code, 403)  # Sara made it
+    def who(self):
+        """(v1 owner, maker of v2, another researcher, visitor)"""
         omar = APIClient()
         omar.force_authenticate(self.omar)
-        self.assertEqual(self.changes(omar).status_code, 403)
-        self.assertIn(self.changes(APIClient()).status_code, (401, 403))
+        return self.ali_client, self.client, omar, APIClient()
+
+    def allow(self, v1, v2):
+        Dataset.objects.filter(id=self.v1.id).update(rows_public=v1)
+        Dataset.objects.filter(id=self.v2.id).update(rows_public=v2)
+
+    def expect(self, *allowed):
+        clients = self.who()
+        self.assertEqual([self.changes(c).status_code == 200 for c in clients], list(allowed))
+        # the version list shows the button to exactly the same people
+        flags = [
+            c.get(f"/api/datasets/{self.v1.file_hash}/versions/").json()["versions"][1]["can_see_changes"]
+            for c in clients
+        ]
+        self.assertEqual(flags, list(allowed))
+
+    def test_when_v1_said_no_only_the_owner_of_v1_sees_it(self):
+        self.allow(v1=False, v2=False)
+        self.expect(True, False, False, False)
+        res = self.changes(self.client)  # Sara, who made the version
+        self.assertEqual(res.status_code, 403)
+        self.assertIn("original (v1)", res.json()["detail"])
+
+    def test_when_v1_said_no_a_version_marked_public_stays_closed(self):
+        self.allow(v1=False, v2=True)
+        self.expect(True, False, False, False)
+        res = APIClient().get(f"/api/datasets/{self.v2.file_hash}/rows/")
+        self.assertEqual(res.status_code, 403)
+
+    def test_when_v1_said_yes_the_maker_sees_their_own_version(self):
+        self.allow(v1=True, v2=False)
+        self.expect(True, True, False, False)
+        self.assertIn("this version", self.changes(APIClient()).json()["detail"])
+
+    def test_when_both_said_yes_everyone_sees_it(self):
+        self.allow(v1=True, v2=True)
+        self.expect(True, True, True, True)
+
+    def test_the_maker_of_one_version_does_not_see_another_persons_version(self):
+        self.allow(v1=True, v2=False)
+        v3 = make_dataset(self.omar, range(5, 105), "Weather v3", parent=self.v1, day=31)
+        self.assertEqual(self.changes(self.client, v3).status_code, 403)  # Sara made v2, not v3
 
     def test_v1_itself_has_nothing_to_compare(self):
         self.assertEqual(self.changes(self.ali_client, self.v1).status_code, 400)
@@ -166,6 +206,31 @@ class OwnerOfV1SeesChanges(Base):
         v3 = make_dataset(self.omar, range(5, 105), "Weather v3", parent=self.v1, day=31)  # registered after v2
         body = self.changes(self.ali_client, v3).json()
         self.assertEqual((body["version"], body["added_count"], body["removed_count"]), (3, 5, 5))
+
+    def test_a_version_cannot_be_made_public_when_v1_said_no(self):
+        before = Dataset.objects.count()
+        self.chain.reset_mock()
+        res = self.register(range(12, 112), name="Loud v3", parent_hash=self.v1.file_hash, rows_public="true")
+        self.assertEqual(res.status_code, 400, res.content)
+        self.assertEqual(res.json()["code"], "rows_not_allowed")
+        self.assertEqual(Dataset.objects.count(), before)
+        self.chain.assert_not_called()
+
+    def test_a_version_can_be_made_public_when_v1_said_yes(self):
+        Dataset.objects.filter(id=self.v1.id).update(rows_public=True)
+        res = self.register(range(12, 112), name="Loud v3", parent_hash=self.v1.file_hash, rows_public="true")
+        self.assertEqual(res.status_code, 201, res.content)
+        self.assertTrue(Dataset.objects.get(name="Loud v3").rows_public)
+
+    def test_the_check_says_whether_a_version_may_be_made_public(self):
+        for allowed in (False, True):
+            Dataset.objects.filter(id=self.v1.id).update(rows_public=allowed)
+            res = self.client.post(
+                "/api/datasets/check/",
+                {"file": upload(csv_bytes(range(13, 113))), "parent_hash": self.v1.file_hash},
+                format="multipart",
+            )
+            self.assertEqual(res.json()["rows_public_allowed"], allowed, res.content)
 
     def test_version_list_shows_counts_to_everyone_and_the_button_flag_only_to_v1_owner(self):
         for who, expect in ((APIClient(), False), (self.client, False), (self.ali_client, True)):

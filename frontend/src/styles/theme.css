@@ -1182,6 +1182,14 @@ h3 {
   font-size: 12px;
   padding-top: 2px;
 }
+.facts dd a {
+  color: var(--accent-border);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.facts dd a:hover {
+  color: var(--dark);
+}
 .facts dd {
   margin: 0;
   color: var(--head);
@@ -1879,12 +1887,23 @@ main {
 .diff p {
   margin: 0;
 }
+/* A long list of changed rows scrolls inside its own box, so the page does not get long and
+   the buttons below it stay close. */
 .diff-rows {
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 12px 14px;
   display: grid;
   gap: 6px;
+  max-height: 280px;
+  overflow-y: auto;
+  overscroll-behavior: contain; /* reaching the end of the box does not start scrolling the page */
+  background: var(--bg-soft);
+  border: 1px solid #e3e1df;
+}
+.diff-rows:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .diff-rows li {
   display: flex;
@@ -1896,6 +1915,46 @@ main {
   min-width: 0;
   overflow-wrap: anywhere;
   font-size: 13px;
+}
+
+/* under the "hash of the original" box: which dataset is it? */
+.hash-status {
+  display: grid;
+  gap: 4px;
+  max-width: 640px;
+  margin: -4px 0 18px;
+  padding: 14px 18px;
+  background: #fff;
+  border-left: 4px solid #b9bcbf;
+  color: var(--body);
+}
+.hash-status.good {
+  border-left-color: var(--accent);
+}
+.hash-status.bad {
+  border-left-color: #d6453d;
+}
+.hash-status strong {
+  color: var(--head);
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+.hash-status.bad strong {
+  color: #d6453d;
+}
+.hash-status small {
+  font-size: 13px;
+  line-height: 1.5;
+}
+.hash-status p {
+  margin: 4px 0 0;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.hash-status .btn {
+  justify-self: start;
+  margin-top: 8px;
+  padding: 10px 20px;
 }
 
 .check-field {
@@ -1927,6 +1986,13 @@ main {
 }
 .check-field .check-note {
   color: #1f2328;
+}
+.check-field.locked {
+  cursor: not-allowed;
+  background: var(--bg-soft);
+}
+.check-field.locked input {
+  cursor: not-allowed;
 }
 
 .original-field {

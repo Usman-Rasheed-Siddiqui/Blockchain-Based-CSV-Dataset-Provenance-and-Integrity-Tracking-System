@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { errorMessage } from '../api/client'
 import { versionChanges, type VersionChanges, type VersionInfo, type VersionItem } from '../api/datasets'
+import { cidOf, manifestLink } from '../chain/manifest'
 import { short, type VerifyResult } from '../chain/registry'
 import Copy from './Copy'
 import { niceDate } from './format'
@@ -83,6 +84,19 @@ export function DatasetFacts({ result, info }: FactsProps) {
               </dd>
             </>
           )}
+          {/* the IPFS manifest is only useful to the person who registered the dataset */}
+          {thisVersion?.mine && d.manifestURI && manifestLink(d.manifestURI) && (
+            <>
+              <dt>Manifest</dt>
+              <dd title={d.manifestURI}>
+                <a href={manifestLink(d.manifestURI)!} target="_blank" rel="noreferrer">
+                  Open the information sheet on IPFS
+                </a>{' '}
+                <small>({short(cidOf(d.manifestURI) ?? '', 8, 6)})</small>
+                <Copy value={d.manifestURI} label="IPFS address" />
+              </dd>
+            </>
+          )}
           {d.revokedAt && (
             <>
               <dt>Revoked</dt>
@@ -102,16 +116,23 @@ const pluralRows = (n: number) => `${n} ${n === 1 ? 'row' : 'rows'}`
 
 export function VersionHistory({ info }: { info: VersionInfo }) {
   if (info.total <= 1) return null
-  const iAmV1Owner = info.versions.some(v => v.can_see_changes)
+  const original = info.versions.find(v => v.version === 1)
   return (
     <div className="versions">
       <h3>Version history</h3>
       <p className="versions-note">This dataset has been updated. Each version below was registered on the blockchain.</p>
-      {iAmV1Owner && (
+      {original?.mine ? (
         <p className="versions-note">
           You own the original (v1), so you can see how every version differs from it, whether or not its owner made the
           row details public.
         </p>
+      ) : (
+        original &&
+        !original.rows_public && (
+          <p className="versions-note">
+            The owner of the original (v1) has not allowed others to see which rows changed, so only they can.
+          </p>
+        )
       )}
       <ol>
         {info.versions.map(v => (
@@ -134,7 +155,7 @@ export function VersionHistory({ info }: { info: VersionInfo }) {
             {v.is_this && <span className="pill pill-ok">This file</span>}
             {v.status === 'revoked' && <span className="pill pill-warn">Revoked</span>}
             <Copy value={v.file_hash} label="file hash" />
-            {v.can_see_changes && <ChangesPanel version={v} />}
+            {v.can_see_changes && original && <ChangesPanel version={v} original={original} />}
           </li>
         ))}
       </ol>
@@ -142,8 +163,16 @@ export function VersionHistory({ info }: { info: VersionInfo }) {
   )
 }
 
-// For the owner of v1: which rows of a version are new, and which rows of v1 are missing from it.
-function ChangesPanel({ version }: { version: VersionItem }) {
+// Which rows of a version are new, and which rows of v1 are missing from it. The server decides
+// who gets this (see can_see_changes).
+function ChangesPanel({ version, original }: { version: VersionItem; original: VersionItem }) {
+  const theOriginal = original.mine ? 'your original' : 'the original (v1)'
+  const whoCanSee = !original.rows_public
+    ? 'Only the owner of v1 can see this.'
+    : version.rows_public
+      ? 'Anyone can see this, because the owners of v1 and of this version allowed it.'
+      : 'Only the owner of v1 and the owner of this version can see this.'
+
   const [open, setOpen] = useState(false)
   const [data, setData] = useState<VersionChanges | null>(null)
   const [error, setError] = useState('')
@@ -180,7 +209,7 @@ function ChangesPanel({ version }: { version: VersionItem }) {
           {data && (
             <>
               <p>
-                Compared with your original: {data.percent}% of the rows are the same ({data.shared} shared),{' '}
+                Compared with {theOriginal}: {data.percent}% of the rows are the same ({data.shared} shared),{' '}
                 {pluralRows(data.added_count)} added and {pluralRows(data.removed_count)} removed.
               </p>
               <RowNumbers
@@ -189,14 +218,14 @@ function ChangesPanel({ version }: { version: VersionItem }) {
                 total={data.added_count}
               />
               <RowNumbers
-                title="In your original but missing here (row numbers in your v1 file)"
+                title={`In ${theOriginal} but missing here (row numbers in the v1 file)`}
                 rows={data.removed_rows}
                 total={data.removed_count}
               />
               <small className="changes-note">
                 Row 1 is the header line. We only keep fingerprints, so we can tell you which rows differ, not what they
-                said. Open the two files in a spreadsheet and look at these rows. A row that was edited shows up once as
-                removed and once as added. Only you, as the owner of v1, can see this.
+                said. If you have the files, open them in a spreadsheet and look at these rows. A row that was edited shows
+                up once as removed and once as added. {whoCanSee}
               </small>
             </>
           )}

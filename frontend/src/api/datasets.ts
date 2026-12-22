@@ -34,6 +34,7 @@ export interface CheckResult {
   original?: DatasetSummary
   existing?: DatasetSummary
   next_version?: number // the version number a new version will get
+  rows_public_allowed?: boolean // for a version: did v1 allow "others may see which rows changed"?
 }
 
 export interface MyDataset {
@@ -69,7 +70,7 @@ export interface VersionItem {
   rows_public: boolean
   // how this version differs from v1 (null for v1 itself); counts only
   change: { shared: number; added: number; removed: number; percent: number } | null
-  can_see_changes: boolean // true for the owner of v1: they can open the row-by-row view
+  can_see_changes: boolean // may the signed-in person (or visitor) open the row-by-row view?
 }
 
 export interface VersionInfo {
