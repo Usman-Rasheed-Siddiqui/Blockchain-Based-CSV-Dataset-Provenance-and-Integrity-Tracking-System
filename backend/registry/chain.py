@@ -25,6 +25,7 @@ HASH_RE = re.compile(r"^0x[0-9a-f]{64}$")
 ZERO_HASH = "0x" + "00" * 32
 MAX_NAME = 120  # everything saved on-chain is permanent, so keep it short
 MAX_DESCRIPTION = 1000
+GENERIC_REJECTION = "The blockchain rejected the request."
 MAX_REASON = 300  # why a dataset was revoked (kept on the chain for good)
 
 # Two people registering at the same moment must not use the same "nonce"
@@ -169,7 +170,18 @@ def revoke_dataset(file_hash: str, reason: str) -> dict:
 def reinstate_dataset(file_hash: str) -> dict:
     """Undo a revoke: the dataset counts as active again. The history stays in the chain's event log."""
     signer, w3 = _signer(), _w3()
-    return _send(w3, signer, _contract().functions.reinstateDataset(_to_bytes32(file_hash)))
+    try:
+        return _send(w3, signer, _contract().functions.reinstateDataset(_to_bytes32(file_hash)))
+    except ChainError as e:
+        # A contract deployed before reinstating existed has no such function, so it
+        # rejects the call without giving any reason.
+        if str(e) == GENERIC_REJECTION:
+            raise ChainError(
+                "The blockchain contract is out of date and cannot reinstate yet. "
+                "It needs to be redeployed (the site admin can do this).",
+                "unavailable",
+            ) from e
+        raise
 
 
 def _send(w3, signer, fn) -> dict:
@@ -200,7 +212,7 @@ def _send(w3, signer, fn) -> dict:
         raise ChainError("Could not reach the blockchain. Please try again.", "unavailable") from e
 
     if receipt["status"] != 1:
-        raise ChainError("The blockchain rejected the request.", "unavailable")
+        raise ChainError(GENERIC_REJECTION, "unavailable")
 
     block = w3.eth.get_block(receipt["blockNumber"])
     return {
@@ -218,4 +230,4 @@ def _reason(error: Exception) -> str:
         or re.search(r"execution reverted:\s*(.+)", text)
         or re.search(r"\brevert:\s*(.+)", text)
     )
-    return (m.group(1) if m else "The blockchain rejected the request.").strip()
+    return (m.group(1) if m else GENERIC_REJECTION).strip()
