@@ -11,9 +11,11 @@ put HTML or links of their own into an email we send.
 
 from dataclasses import dataclass, field
 from email.mime.image import MIMEImage
+from email.utils import make_msgid, parseaddr
 from html import escape
 from pathlib import Path
 
+from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
 
 BRAND = "Verichain"
@@ -103,6 +105,11 @@ def build(m: Mail, to: str) -> EmailMultiAlternatives:
     subject = " ".join(m.subject.split())  # one line, whatever the dataset name contains
     message = EmailMultiAlternatives(subject, _text(m), to=[to])
     message.attach_alternative(_html(m), "text/html")
+    # Django would build the Message-ID from this computer's name (like "UAS-LEGION"), which
+    # spam filters dislike. Use the sender's own domain, as normal mail does.
+    domain = parseaddr(settings.DEFAULT_FROM_EMAIL)[1].partition("@")[2]
+    if domain:
+        message.extra_headers["Message-ID"] = make_msgid(domain=domain)
     message.mixed_subtype = "related"  # lets the HTML point at the inline logo
     if LOGO.exists():
         logo = MIMEImage(LOGO.read_bytes(), _subtype="png")

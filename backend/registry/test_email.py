@@ -112,6 +112,11 @@ class LookOfTheEmails(Base):
         self.assertNotIn("<script>", html)
         self.assertIn("&lt;script&gt;", html)
 
+    @override_settings(DEFAULT_FROM_EMAIL="Verichain <verichain2@gmail.com>")
+    def test_the_message_id_uses_the_senders_domain_not_this_computers_name(self):
+        self.register(range(10, 110), name="Weather v2", parent_hash=self.v1.file_hash)
+        self.assertTrue(mail.outbox[0].extra_headers["Message-ID"].endswith("@gmail.com>"))
+
     def test_a_name_with_line_breaks_cannot_break_the_subject(self):
         self.register(range(10, 110), name="Weather\nv2", parent_hash=self.v1.file_hash)
         self.assertNotIn("\n", mail.outbox[0].subject)
