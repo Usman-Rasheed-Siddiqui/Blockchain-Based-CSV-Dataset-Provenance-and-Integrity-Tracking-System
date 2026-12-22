@@ -18,7 +18,16 @@ const LINKS = [
 export default function SiteHeader() {
   const { pathname } = useLocation()
   const navigate = useNavigate()
-  const [open, setOpen] = useState(false) // the phone menu
+  // The phone menu. It remembers WHICH page it was opened on, so going to another
+  // page closes it by itself (no effect needed).
+  const [openOn, setOpenOn] = useState<string | null>(null)
+  const open = openOn === pathname
+  const setOpen = useCallback((value: boolean | ((was: boolean) => boolean)) => {
+    setOpenOn(was => {
+      const next = typeof value === 'function' ? value(was === pathname) : value
+      return next ? pathname : null
+    })
+  }, [pathname])
   const [drawer, setDrawer] = useState(false) // the account side panel
   const { user, loading, signOut } = useAuth()
   const { unread, markAllRead } = useAlerts()
@@ -42,8 +51,13 @@ export default function SiteHeader() {
     }
   }
 
-  // close the phone menu after going to another page
-  useEffect(() => setOpen(false), [pathname])
+  // Esc closes the phone menu
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [open, setOpen])
 
   const isCurrent = (to: string) => pathname === to
 
@@ -100,7 +114,7 @@ export default function SiteHeader() {
       <button
         type="button"
         className="burger"
-        aria-label="Menu"
+        aria-label={open ? 'Close menu' : 'Open menu'}
         aria-expanded={open}
         onClick={() => setOpen(o => !o)}
       >
@@ -109,32 +123,36 @@ export default function SiteHeader() {
         <span />
       </button>
 
-      {open && (
-        <nav className="mobile-menu" aria-label="Mobile">
-          {LINKS.map(link => (
-            <Link key={link.label} to={link.to} aria-current={isCurrent(link.to) ? 'page' : undefined}>
-              {link.label}
-            </Link>
-          ))}
-          {!loading &&
-            (user ? (
-              <button
-                type="button"
-                className="mobile-signout"
-                onClick={() => {
-                  setOpen(false)
-                  setDrawer(true)
-                }}
-              >
-                Account{unread > 0 ? ` (${unread} new)` : ''}
-              </button>
-            ) : (
-              <Link to="/signin" aria-current={isCurrent('/signin') ? 'page' : undefined}>
-                Sign in
+      {/* Always on the page, so it can slide open and shut. `inert` keeps its links
+          out of reach (tab key, screen readers) while it is closed. */}
+      <nav className="mobile-menu" aria-label="Mobile" inert={!open}>
+        <div className="mobile-menu-clip">
+          <div className="mobile-menu-list">
+            {LINKS.map(link => (
+              <Link key={link.label} to={link.to} aria-current={isCurrent(link.to) ? 'page' : undefined}>
+                {link.label}
               </Link>
             ))}
-        </nav>
-      )}
+            {!loading &&
+              (user ? (
+                <button
+                  type="button"
+                  className="mobile-signout"
+                  onClick={() => {
+                    setOpen(false)
+                    setDrawer(true)
+                  }}
+                >
+                  Account{unread > 0 ? ` (${unread} new)` : ''}
+                </button>
+              ) : (
+                <Link to="/signin" aria-current={isCurrent('/signin') ? 'page' : undefined}>
+                  Sign in
+                </Link>
+              ))}
+          </div>
+        </div>
+      </nav>
 
       <AccountDrawer open={drawer} onClose={closeDrawer} onSignOut={onSignOut} />
     </header>
