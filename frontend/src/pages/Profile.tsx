@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { useAlerts } from '../alerts/context'
-import { api, errorMessage } from '../api/client'
+import { describeAlert } from '../alerts/describe'
+import { errorMessage } from '../api/client'
+import { myDatasets, reinstateDataset, revokeDataset, type MyDataset } from '../api/datasets'
 import { useAuth } from '../auth/context'
 import { short } from '../chain/registry'
 import FileInfo from '../site/FileInfo'
@@ -12,15 +14,12 @@ import { useToast } from '../site/Toast'
 // Deleting an alert HERE removes it for good. (Removing it from the side
 // panel only hides it there.)
 
-interface DatasetItem {
-  id: number
-  name: string
-  description: string
-  file_hash: string
-  row_count: number
-  status: 'active' | 'revoked'
-  registered_at: string
-  parent_id: number | null
+const MAX_REASON = 300
+
+// Revoking or reinstating: which dataset, and which of the two
+interface StatusChange {
+  hash: string
+  action: 'revoke' | 'reinstate'
 }
 
 export default function Profile() {
@@ -29,17 +28,20 @@ export default function Profile() {
   const toast = useToast()
   const navigate = useNavigate()
 
-  const [datasets, setDatasets] = useState<DatasetItem[] | null>(null)
+  const [datasets, setDatasets] = useState<MyDataset[] | null>(null)
   const [datasetError, setDatasetError] = useState('')
   const [confirmId, setConfirmId] = useState<number | null>(null) // alert waiting for "are you sure?"
   const [busyId, setBusyId] = useState<number | null>(null)
   const [viewing, setViewing] = useState<string | null>(null) // hash of the dataset whose info card is open
+  const [change, setChange] = useState<StatusChange | null>(null) // the revoke / reinstate being confirmed
+  const [reason, setReason] = useState('')
+  const [changeBusy, setChangeBusy] = useState(false)
+  const [changeError, setChangeError] = useState('')
 
   useEffect(() => {
     let cancelled = false
-    api
-      .get<{ datasets: DatasetItem[] }>('/datasets/mine/')
-      .then(res => !cancelled && setDatasets(res.data.datasets))
+    myDatasets()
+      .then(list => !cancelled && setDatasets(list))
       .catch(e => !cancelled && setDatasetError(errorMessage(e, 'Could not load your datasets.')))
     refresh().catch(() => {})
     return () => {
@@ -60,6 +62,31 @@ export default function Profile() {
       toast(errorMessage(e, 'Could not delete the alert.'))
     } finally {
       setBusyId(null)
+    }
+  }
+
+  function startChange(hash: string, action: StatusChange['action']) {
+    setChange({ hash, action })
+    setReason('')
+    setChangeError('')
+  }
+
+  async function confirmChange() {
+    if (!change || changeBusy) return
+    setChangeBusy(true)
+    setChangeError('')
+    try {
+      const updated =
+        change.action === 'revoke'
+          ? await revokeDataset(change.hash, reason.trim())
+          : await reinstateDataset(change.hash)
+      setDatasets(list => list && list.map(d => (d.file_hash === updated.file_hash ? { ...d, ...updated } : d)))
+      toast(change.action === 'revoke' ? 'Dataset revoked' : 'Dataset reinstated')
+      setChange(null)
+    } catch (e) {
+      setChangeError(errorMessage(e, 'Could not do that. Please try again.'))
+    } finally {
+      setChangeBusy(false)
     }
   }
 
@@ -119,13 +146,83 @@ export default function Profile() {
                   <span className="p-meta">
                     {short(d.file_hash)} · {d.row_count} rows · registered {niceDate(d.registered_at)}
                   </span>
+                  {d.status === 'revoked' && (
+                    <span className="p-revoked">
+                      Revoked{d.revoked_at ? ` ${niceDate(d.revoked_at)}` : ''}: {d.revoke_reason || 'no reason given'}
+                    </span>
+                  )}
                 </div>
                 <div className="p-side">
                   <span className={`pill ${d.status === 'active' ? 'pill-ok' : 'pill-warn'}`}>{d.status}</span>
                   <button type="button" className="btn btn-dark" onClick={() => setViewing(d.file_hash)}>
                     View file info
                   </button>
+                  {d.status === 'active' ? (
+                    <button type="button" className="btn btn-dark" onClick={() => startChange(d.file_hash, 'revoke')}>
+                      Revoke
+                    </button>
+                  ) : (
+                    <button type="button" className="btn btn-dark" onClick={() => startChange(d.file_hash, 'reinstate')}>
+                      Reinstate
+                    </button>
+                  )}
                 </div>
+                {change?.hash === d.file_hash && (
+                  <form
+                    className="p-confirm"
+                    onSubmit={e => {
+                      e.preventDefault()
+                      void confirmChange()
+                    }}
+                  >
+                    {change.action === 'revoke' ? (
+                      <>
+                        <label className="field">
+                          <span>Why are you revoking “{d.name}”?</span>
+                          <textarea
+                            value={reason}
+                            maxLength={MAX_REASON}
+                            rows={2}
+                            autoFocus
+                            placeholder="e.g. Found errors in the temperature column"
+                            onChange={e => setReason(e.target.value)}
+                          />
+                          <small>
+                            Everyone who verifies this file will see it marked as revoked, with your reason. The record
+                            stays on the blockchain, and you can reinstate it whenever you like. Versions that others
+                            built on it are not revoked, but their owners are told.
+                          </small>
+                        </label>
+                      </>
+                    ) : (
+                      <p>
+                        Bring “{d.name}” back? It will count as active again, and Verify will stop showing it as
+                        revoked. The earlier revoke stays in its history on the blockchain.
+                      </p>
+                    )}
+                    {changeError && (
+                      <p className="auth-error" role="alert">
+                        {changeError}
+                      </p>
+                    )}
+                    <div className="p-actions">
+                      <button
+                        type="submit"
+                        className={change.action === 'revoke' ? 'btn btn-danger' : 'btn btn-dark'}
+                        disabled={changeBusy || (change.action === 'revoke' && !reason.trim())}
+                      >
+                        {changeBusy
+                          ? 'Writing to the blockchain…'
+                          : change.action === 'revoke'
+                            ? 'Revoke dataset'
+                            : 'Reinstate dataset'}
+                      </button>
+                      <button type="button" className="btn btn-dark" disabled={changeBusy} onClick={() => setChange(null)}>
+                        Cancel
+                      </button>
+                    </div>
+                  </form>
+                )}
               </li>
             ))}
           </ul>
@@ -137,21 +234,18 @@ export default function Profile() {
           Alerts <span className="p-count">{alerts.length}</span>
         </h2>
         <p className="p-note">
-          These tell you when someone registers a new version of one of your datasets. Deleting an alert here removes it
-          for good.
+          These tell you when someone registers a new version of one of your datasets, or when the original of one of
+          your versions is revoked or brought back. Deleting an alert here removes it for good.
         </p>
         {alerts.length === 0 ? (
-          <p className="p-empty">No alerts. Nobody has registered a new version of your data.</p>
+          <p className="p-empty">No alerts. Nothing has happened to your datasets or their originals.</p>
         ) : (
           <ul className="p-list">
             {alerts.map(a => (
               <li key={a.id} className="p-item">
                 <div className="p-item-main">
-                  <strong>New version of “{a.original_dataset.name}”</strong>
-                  <p>
-                    “{a.new_dataset.name}” by {a.new_dataset.owner_name} was registered as a new version of your dataset.{' '}
-                    {a.overlap_percent}% of the rows are the same ({a.shared_rows} rows).
-                  </p>
+                  <strong>{describeAlert(a).title}</strong>
+                  <p>{describeAlert(a).text}</p>
                   <span className="p-meta">
                     {timeAgo(a.created_at)}
                     {!a.in_sidebar && ' · removed from the side panel'}

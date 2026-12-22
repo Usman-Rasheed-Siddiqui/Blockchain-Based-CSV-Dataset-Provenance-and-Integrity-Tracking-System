@@ -1,11 +1,12 @@
-// Where the contract lives. To move to the private chain on Azure, change only these values.
+// Where the contract lives. To move to the private chain on Azure, change only these values
+// (or set VITE_CHAIN_RPC_URL and VITE_REGISTRY_ADDRESS when building).
 
 export const CHAIN = {
   name: 'Local Hardhat',
-  rpcUrl: 'http://127.0.0.1:8545',
+  rpcUrl: import.meta.env.VITE_CHAIN_RPC_URL ?? 'http://127.0.0.1:8545',
   chainId: 31337,
   // printed by "npx hardhat node" after the deploy
-  registryAddress: '0x5fbdb2315678afecb367f032d93f642f64180aa3',
+  registryAddress: import.meta.env.VITE_REGISTRY_ADDRESS ?? '0x5fbdb2315678afecb367f032d93f642f64180aa3',
 }
 
 // The Dataset record as the contract returns it.

@@ -89,12 +89,18 @@ class Dataset(models.Model):
 
 
 class Alert(models.Model):
-    """'Someone registered a near-copy of your dataset.'
+    """'Someone registered a near-copy of your dataset.' (or: the original you built on was revoked)
 
     Shown on the owner's page and also sent by email. When the owner dismisses an
     alert we delete the row for good (a real DELETE, no soft-delete flag).
     """
 
+    class Kind(models.TextChoices):
+        NEW_VERSION = "new_version"  # someone registered a version of the recipient's dataset
+        ORIGINAL_REVOKED = "original_revoked"  # the original (v1) the recipient built a version on was revoked
+        ORIGINAL_REINSTATED = "original_reinstated"  # ...and then brought back
+
+    kind = models.TextField(choices=Kind.choices, default=Kind.NEW_VERSION)
     recipient = models.ForeignKey(
         Researcher, on_delete=models.CASCADE, related_name="alerts"
     )
@@ -119,8 +125,15 @@ class Alert(models.Model):
                 condition=Q(overlap_percent__gte=0) & Q(overlap_percent__lte=100),
                 name="alert_overlap_0_100",
             ),
+            # a "new version" alert is sent once per pair; revoke / reinstate alerts can repeat
             models.UniqueConstraint(
-                fields=["original_dataset", "new_dataset"], name="alert_pair_uniq"
+                fields=["original_dataset", "new_dataset"],
+                condition=Q(kind="new_version"),
+                name="alert_pair_uniq",
+            ),
+            models.CheckConstraint(
+                condition=Q(kind__in=["new_version", "original_revoked", "original_reinstated"]),
+                name="alert_kind_valid",
             ),
         ]
         indexes = [

@@ -112,7 +112,8 @@ export default function Verify() {
             </h2>
             <p>
               {kind === 'ok' && 'This exact file was registered on the blockchain. Not a single byte has changed.'}
-              {kind === 'revoked' && 'This file was registered, but its owner has withdrawn it. Do not rely on it.'}
+              {kind === 'revoked' &&
+                'This file was registered, but its owner has withdrawn it (the reason is below). Do not rely on it. The owner can bring it back, so check again later.'}
               {kind === 'missing' &&
                 'No dataset with this fingerprint exists. Either it was never registered, or the file has been changed (even one value).'}
             </p>

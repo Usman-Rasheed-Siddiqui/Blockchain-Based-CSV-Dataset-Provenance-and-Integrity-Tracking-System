@@ -1,8 +1,14 @@
 import { createContext, useContext } from 'react'
 
-// An alert = "someone registered a dataset that looks like one of yours".
+// An alert is one of:
+//   new_version          someone registered a version of one of your datasets
+//   original_revoked     the original (v1) that one of your versions is based on was revoked
+//   original_reinstated  ...and then brought back
+export type AlertKind = 'new_version' | 'original_revoked' | 'original_reinstated'
+
 export interface AlertItem {
   id: number
+  kind: AlertKind
   created_at: string
   is_read: boolean
   in_sidebar: boolean // false = removed from the side panel (still on the profile)

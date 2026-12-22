@@ -9,7 +9,9 @@ database keeps the datasets. After redeploying the contract, run:
 It writes every dataset that is in the database but missing on the chain, oldest first
 (so a version's original is always written before it), with the same name,
 description, row count and parent. The database row is updated with the new
-transaction, block and contract. Datasets the chain already knows are left alone.
+transaction, block and contract. It also makes the chain agree with the database about
+revoked datasets (revoking again, or reinstating, where they differ). Anything else the
+chain already knows is left alone.
 
 Note: the chain's own "registered" time becomes the time of this re-save.
 """
@@ -47,30 +49,45 @@ class Command(BaseCommand):
         )
         done = skipped = 0
         for d in datasets:
+            want_revoked = d.status == Dataset.Status.REVOKED
             try:
-                if chain.get_dataset(d.file_hash):
-                    skipped += 1
-                    continue
-                if dry:
-                    self.stdout.write(f"would write: {d.name}")
+                record = chain.get_dataset(d.file_hash)
+                if record is None:
+                    if dry:
+                        self.stdout.write(f"would write: {d.name}" + (" (and revoke it)" if want_revoked else ""))
+                        done += 1
+                        continue
+                    receipt = chain.register_dataset(
+                        d.file_hash,
+                        d.name,
+                        d.description,
+                        parent_hash=d.parent.file_hash if d.parent else chain.ZERO_HASH,
+                        merkle_root=d.merkle_root or chain.ZERO_HASH,
+                        row_count=d.row_count,
+                    )
+                    d.tx_hash = receipt["tx_hash"]
+                    d.block_number = receipt["block_number"]
+                    d.contract_address = receipt["contract_address"]
+                    d.save(update_fields=["tx_hash", "block_number", "contract_address"])
+                    self.stdout.write(f"written: {d.name} (block {receipt['block_number']})")
+                    if want_revoked:
+                        chain.revoke_dataset(d.file_hash, d.revoke_reason or "Revoked")
+                        self.stdout.write(f"revoked again: {d.name}")
                     done += 1
-                    continue
-                receipt = chain.register_dataset(
-                    d.file_hash,
-                    d.name,
-                    d.description,
-                    parent_hash=d.parent.file_hash if d.parent else chain.ZERO_HASH,
-                    merkle_root=d.merkle_root or chain.ZERO_HASH,
-                    row_count=d.row_count,
-                )
+                elif want_revoked != record["revoked"]:
+                    if dry:
+                        self.stdout.write(f"would {'revoke' if want_revoked else 'reinstate'}: {d.name}")
+                    elif want_revoked:
+                        chain.revoke_dataset(d.file_hash, d.revoke_reason or "Revoked")
+                        self.stdout.write(f"revoked: {d.name}")
+                    else:
+                        chain.reinstate_dataset(d.file_hash)
+                        self.stdout.write(f"reinstated: {d.name}")
+                    done += 1
+                else:
+                    skipped += 1
             except chain.ChainError as e:
                 raise CommandError(f"Stopped at “{d.name}”: {e}") from e
-            d.tx_hash = receipt["tx_hash"]
-            d.block_number = receipt["block_number"]
-            d.contract_address = receipt["contract_address"]
-            d.save(update_fields=["tx_hash", "block_number", "contract_address"])
-            self.stdout.write(f"written: {d.name} (block {receipt['block_number']})")
-            done += 1
 
-        verb = "would be written" if dry else "written"
-        self.stdout.write(self.style.SUCCESS(f"Done. {done} {verb}, {skipped} already on the chain."))
+        verb = "would be changed" if dry else "changed"
+        self.stdout.write(self.style.SUCCESS(f"Done. {done} {verb}, {skipped} already right on the chain."))

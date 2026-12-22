@@ -167,6 +167,8 @@ CORS_ALLOWED_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
 ]
+# More websites, comma separated (e.g. a second dev server, or the real site once it is deployed).
+CORS_ALLOWED_ORIGINS += [o.strip() for o in os.environ.get("EXTRA_CORS_ORIGINS", "").split(",") if o.strip()]
 # Let the browser send the login cookie to the API.
 CORS_ALLOW_CREDENTIALS = True
 # Django's CSRF check must also trust those websites.

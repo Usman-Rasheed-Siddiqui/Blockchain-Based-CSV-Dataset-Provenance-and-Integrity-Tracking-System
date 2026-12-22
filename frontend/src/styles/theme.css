@@ -1135,7 +1135,7 @@ h3 {
   margin: 0;
   color: var(--head);
   font-weight: 700;
-  word-break: break-all;
+  overflow-wrap: anywhere; /* long hashes wrap, sentences break at spaces */
 }
 
 .copy {
@@ -2118,6 +2118,32 @@ main {
   flex-direction: column;
   align-items: flex-end;
   gap: 12px;
+}
+.p-revoked {
+  display: block;
+  margin-top: 8px;
+  padding: 8px 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  background: #fdf0d9;
+  color: #7a5200;
+  overflow-wrap: anywhere;
+}
+.p-confirm {
+  flex-basis: 100%;
+  display: grid;
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 1px solid #ecebe9;
+}
+.p-confirm p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.p-confirm .btn-danger {
+  padding: 11px 18px;
+  font-size: 12px;
 }
 @keyframes fileinfo-fade {
   from {

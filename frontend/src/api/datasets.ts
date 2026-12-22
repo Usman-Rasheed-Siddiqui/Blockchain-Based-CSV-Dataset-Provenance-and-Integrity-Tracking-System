@@ -43,6 +43,8 @@ export interface MyDataset {
   file_hash: string
   row_count: number
   status: 'active' | 'revoked'
+  revoked_at: string | null
+  revoke_reason: string
   registered_at: string
   parent_id: number | null
   rows_public: boolean
@@ -156,4 +158,16 @@ export interface VersionChanges {
 export async function versionChanges(fileHash: string): Promise<VersionChanges> {
   const res = await api.get<VersionChanges>(`/datasets/${fileHash}/changes/`)
   return res.data
+}
+
+// Withdraw one of your datasets (with a reason), or bring it back. The record stays on the
+// blockchain either way, and every revoke and reinstate is kept in its history.
+export async function revokeDataset(fileHash: string, reason: string): Promise<MyDataset> {
+  const res = await api.post<{ dataset: MyDataset }>(`/datasets/${fileHash}/revoke/`, { reason })
+  return res.data.dataset
+}
+
+export async function reinstateDataset(fileHash: string): Promise<MyDataset> {
+  const res = await api.post<{ dataset: MyDataset }>(`/datasets/${fileHash}/reinstate/`)
+  return res.data.dataset
 }

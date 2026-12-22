@@ -3,6 +3,8 @@ The blockchain service: the ONLY place in the backend that talks to the chain.
 
   get_dataset(file_hash)  -> read a record (no signing, no cost)
   register_dataset(...)   -> write a new record, signed by the SERVER's key
+  revoke_dataset(...)     -> withdraw a dataset (with a reason)
+  reinstate_dataset(...)  -> undo a revoke
 
 Researchers never sign anything and never need a wallet. They log in with Google;
 the server signs for them and remembers in the database who the dataset belongs to.
@@ -23,6 +25,7 @@ HASH_RE = re.compile(r"^0x[0-9a-f]{64}$")
 ZERO_HASH = "0x" + "00" * 32
 MAX_NAME = 120  # everything saved on-chain is permanent, so keep it short
 MAX_DESCRIPTION = 1000
+MAX_REASON = 300  # why a dataset was revoked (kept on the chain for good)
 
 # Two people registering at the same moment must not use the same "nonce"
 # (the signer's transaction counter), so writes go one at a time.
@@ -141,7 +144,36 @@ def register_dataset(
     signer = _signer()
     w3 = _w3()
     fn = _contract().functions.registerDataset(args)
+    sent = _send(w3, signer, fn)
+    return {
+        "tx_hash": sent["tx_hash"],
+        "block_number": sent["block_number"],
+        "registered_at": sent["time"],
+        "chain_id": settings.CHAIN_ID,
+        "contract_address": Web3.to_checksum_address(settings.REGISTRY_ADDRESS),
+        "signer": signer.address,
+    }
 
+
+def revoke_dataset(file_hash: str, reason: str) -> dict:
+    """Withdraw a dataset. The record stays on the chain, marked as revoked with this reason."""
+    reason = reason.strip()
+    if not reason:
+        raise ChainError("Please say why you are revoking it.")
+    if len(reason) > MAX_REASON:
+        raise ChainError(f"The reason is too long (at most {MAX_REASON} characters).")
+    signer, w3 = _signer(), _w3()
+    return _send(w3, signer, _contract().functions.revokeDataset(_to_bytes32(file_hash), reason))
+
+
+def reinstate_dataset(file_hash: str) -> dict:
+    """Undo a revoke: the dataset counts as active again. The history stays in the chain's event log."""
+    signer, w3 = _signer(), _w3()
+    return _send(w3, signer, _contract().functions.reinstateDataset(_to_bytes32(file_hash)))
+
+
+def _send(w3, signer, fn) -> dict:
+    """Sign a call to the contract with the server's key, send it, wait until it is in a block."""
     try:
         with _write_lock:
             # dry run first: if the contract would say no, we get its reason here
@@ -159,7 +191,7 @@ def register_dataset(
             tx_hash = w3.eth.send_raw_transaction(signed.raw_transaction)
             receipt = w3.eth.wait_for_transaction_receipt(tx_hash, timeout=60)
     except ContractLogicError as e:
-        # e.g. "Dataset already registered", "Name is empty", "Parent dataset not registered"
+        # e.g. "Dataset already registered", "Already revoked", "Not revoked", "Only owner"
         reason = _reason(e)
         raise ChainError(reason, "exists" if reason == "Dataset already registered" else "invalid") from e
     except TimeExhausted as e:
@@ -168,16 +200,13 @@ def register_dataset(
         raise ChainError("Could not reach the blockchain. Please try again.", "unavailable") from e
 
     if receipt["status"] != 1:
-        raise ChainError("The blockchain rejected the registration.", "unavailable")
+        raise ChainError("The blockchain rejected the request.", "unavailable")
 
     block = w3.eth.get_block(receipt["blockNumber"])
     return {
         "tx_hash": "0x" + receipt["transactionHash"].hex().removeprefix("0x"),
         "block_number": receipt["blockNumber"],
-        "registered_at": block["timestamp"],
-        "chain_id": settings.CHAIN_ID,
-        "contract_address": Web3.to_checksum_address(settings.REGISTRY_ADDRESS),
-        "signer": signer.address,
+        "time": block["timestamp"],
     }
 
 
@@ -189,4 +218,4 @@ def _reason(error: Exception) -> str:
         or re.search(r"execution reverted:\s*(.+)", text)
         or re.search(r"\brevert:\s*(.+)", text)
     )
-    return (m.group(1) if m else "The blockchain rejected the registration.").strip()
+    return (m.group(1) if m else "The blockchain rejected the request.").strip()

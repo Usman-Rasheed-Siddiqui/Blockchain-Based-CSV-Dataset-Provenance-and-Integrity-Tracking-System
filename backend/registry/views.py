@@ -116,6 +116,7 @@ def logout(request):
 def _alert_json(alert):
     return {
         "id": alert.id,
+        "kind": alert.kind,
         "created_at": alert.created_at,
         "is_read": alert.is_read,
         "in_sidebar": alert.in_sidebar,
@@ -198,6 +199,8 @@ def _dataset_json(d):
         "file_hash": d.file_hash,
         "row_count": d.row_count,
         "status": d.status,
+        "revoked_at": d.revoked_at,
+        "revoke_reason": d.revoke_reason,
         "registered_at": d.registered_at,
         "parent_id": d.parent_id,
         "rows_public": d.rows_public,
@@ -536,6 +539,117 @@ def register_dataset(request):
         {"dataset": _dataset_json(dataset), "version": plan.total + 1 if parent else None},
         status=status.HTTP_201_CREATED,
     )
+
+
+# ---------------------------------------------------------------------------
+# Revoke and reinstate. The owner can withdraw a dataset and bring it back any time.
+# The server signs for them (like when registering), after checking in our database
+# that the signed-in researcher really owns it. The chain keeps every revoke and
+# reinstate in its event log, so the history is never lost.
+# ---------------------------------------------------------------------------
+
+
+class RevokeSerializer(serializers.Serializer):
+    reason = serializers.CharField(
+        max_length=chain.MAX_REASON,
+        error_messages={
+            "blank": "Please say why you are revoking it.",
+            "required": "Please say why you are revoking it.",
+            "max_length": f"The reason is too long (at most {chain.MAX_REASON} characters).",
+        },
+    )
+
+
+def _owned_dataset(request, file_hash):
+    dataset = (
+        Dataset.objects.select_related("owner")
+        .filter(file_hash=file_hash.lower(), chain_id=settings.CHAIN_ID)
+        .first()
+    )
+    if dataset is None:
+        raise Refusal("No record of this dataset.", status.HTTP_404_NOT_FOUND)
+    if dataset.owner_id != request.user.id:
+        raise Refusal("Only the owner of a dataset can do this.", status.HTTP_403_FORBIDDEN)
+    return dataset
+
+
+def _align_with_chain(dataset):
+    """Our record disagrees with the chain (e.g. a save failed earlier): make ours match the chain."""
+    record = chain.get_dataset(dataset.file_hash)
+    if record is None:
+        return
+    revoked = bool(record["revoked"])
+    dataset.status = Dataset.Status.REVOKED if revoked else Dataset.Status.ACTIVE
+    dataset.revoked_at = datetime.fromtimestamp(record["revoked_at"], tz=dt_timezone.utc) if revoked else None
+    dataset.revoke_reason = record["revoke_reason"] if revoked else ""
+    dataset.save(update_fields=["status", "revoked_at", "revoke_reason"])
+
+
+def _change_status(request, file_hash, revoke):
+    try:
+        dataset = _owned_dataset(request, file_hash)
+        reason = ""
+        if revoke:
+            form = RevokeSerializer(data=request.data)
+            if not form.is_valid():
+                raise Refusal(_first_error(form.errors))
+            reason = form.validated_data["reason"].strip()
+    except Refusal as r:
+        return r.response()
+
+    revoked_now = dataset.status == Dataset.Status.REVOKED
+    if revoke == revoked_now:
+        return Refusal(
+            "This dataset is already revoked." if revoke else "This dataset is not revoked.",
+            status.HTTP_409_CONFLICT,
+        ).response()
+
+    try:
+        sent = chain.revoke_dataset(dataset.file_hash, reason) if revoke else chain.reinstate_dataset(dataset.file_hash)
+    except chain.ChainError as e:
+        if str(e) in ("Already revoked", "Not revoked"):
+            try:
+                _align_with_chain(dataset)
+            except chain.ChainError:
+                pass
+            return Refusal(
+                "The blockchain already had it that way. Your record has been updated to match.",
+                status.HTTP_409_CONFLICT,
+            ).response()
+        http = status.HTTP_503_SERVICE_UNAVAILABLE if e.code == "unavailable" else status.HTTP_400_BAD_REQUEST
+        return Response({"detail": str(e)}, status=http)
+
+    try:
+        dataset.status = Dataset.Status.REVOKED if revoke else Dataset.Status.ACTIVE
+        dataset.revoked_at = datetime.fromtimestamp(sent["time"], tz=dt_timezone.utc) if revoke else None
+        dataset.revoke_reason = reason
+        dataset.save(update_fields=["status", "revoked_at", "revoke_reason"])
+    except Exception:
+        logger.exception("Chain changed but could not save: %s revoke=%s tx=%s", dataset.file_hash, revoke, sent["tx_hash"])
+        return Response(
+            {"detail": "The blockchain was updated, but we could not save it to your account. Please contact support."},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+
+    try:
+        notify.notify_original_status(dataset, revoke, request.user)
+    except Exception:
+        logger.exception("Could not send alerts for %s", dataset.file_hash)
+    return Response({"dataset": _dataset_json(dataset)})
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+@throttle_classes([RegisterThrottle])
+def revoke_dataset(request, file_hash):
+    return _change_status(request, file_hash, revoke=True)
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+@throttle_classes([RegisterThrottle])
+def reinstate_dataset(request, file_hash):
+    return _change_status(request, file_hash, revoke=False)
 
 
 # ---------------------------------------------------------------------------

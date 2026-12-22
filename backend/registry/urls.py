@@ -15,6 +15,8 @@ urlpatterns = [
     path("datasets/check/", views.check_dataset),
     path("datasets/mine/", views.my_datasets),
     re_path(r"^datasets/(?P<file_hash>0x[0-9a-fA-F]{64})/versions/$", views.dataset_versions),
+    re_path(r"^datasets/(?P<file_hash>0x[0-9a-fA-F]{64})/revoke/$", views.revoke_dataset),
+    re_path(r"^datasets/(?P<file_hash>0x[0-9a-fA-F]{64})/reinstate/$", views.reinstate_dataset),
     re_path(r"^datasets/(?P<file_hash>0x[0-9a-fA-F]{64})/changes/$", views.dataset_changes),
     re_path(r"^datasets/(?P<file_hash>0x[0-9a-fA-F]{64})/rows/$", views.dataset_rows),
 ]
