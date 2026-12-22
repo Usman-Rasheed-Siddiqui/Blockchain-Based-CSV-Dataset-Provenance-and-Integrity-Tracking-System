@@ -58,6 +58,17 @@ The local test node forgets everything when it stops. After restarting it, deplo
 `manage.py sync_chain` in `backend` to write the saved datasets back onto the chain. `manage.py check_chain` shows
 whether the node is running and has the current contract.
 
+## Email alerts
+
+Owners get an in-app alert and an email when someone registers a version of their dataset, or when their original is
+revoked or reinstated. Without mail settings, emails are only printed in the backend window. To send real emails, fill
+in the `EMAIL_HOST…` lines in `.env` (see `.env.example`), then check them with:
+
+```powershell
+cd backend
+.venv\Scripts\python.exe manage.py send_test_email you@example.com
+```
+
 ## Tests
 
 ```powershell

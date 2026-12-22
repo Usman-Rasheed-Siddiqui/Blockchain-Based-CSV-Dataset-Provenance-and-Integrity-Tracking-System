@@ -231,7 +231,7 @@ class Versions(Base):
         message = mail.outbox[0]
         self.assertEqual(message.to, ["ali@example.com"])
         self.assertIn("Sara", message.body)
-        self.assertIn("90.0%", message.body)
+        self.assertIn("90%", message.body)
         self.assertNotIn("sara@example.com", message.subject + message.body)  # never her email
 
     def test_only_the_owner_of_the_original_is_told(self):
@@ -287,7 +287,7 @@ class Versions(Base):
         self.assertEqual(res.status_code, 400)
 
     def test_an_email_problem_does_not_break_registration(self):
-        with patch("registry.notify.send_mail", side_effect=OSError("smtp down")):
+        with patch("registry.mailing.EmailMultiAlternatives.send", side_effect=OSError("smtp down")):
             with self.assertLogs("registry.notify", level="ERROR"):
                 res = self.register(range(10, 110), name="Weather v2", parent_hash=self.v1.file_hash)
         self.assertEqual(res.status_code, 201)

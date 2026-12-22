@@ -217,13 +217,32 @@ SIMILARITY_MIN_ROWS = 20
 ROW_HASH_KEY = os.environ.get('ROW_HASH_KEY') or _env.get('ROW_HASH_KEY') or SECRET_KEY
 
 # --- Email (alerts to dataset owners) ---
-# Development: printed in the backend terminal. Later: a real SMTP service.
-EMAIL_BACKEND = os.environ.get('EMAIL_BACKEND') or _env.get(
-    'EMAIL_BACKEND', 'django.core.mail.backends.console.EmailBackend'
+# Without EMAIL_HOST the emails are only printed in the backend terminal (handy while
+# developing). With EMAIL_HOST set, they are really sent through that SMTP server.
+def _mail_setting(name, default=''):
+    return os.environ.get(name) or _env.get(name, default)
+
+
+EMAIL_HOST = _mail_setting('EMAIL_HOST')
+EMAIL_PORT = int(_mail_setting('EMAIL_PORT', '587'))
+EMAIL_HOST_USER = _mail_setting('EMAIL_HOST_USER')
+EMAIL_HOST_PASSWORD = _mail_setting('EMAIL_HOST_PASSWORD')
+# Port 587 uses STARTTLS (EMAIL_USE_TLS). Port 465 uses SSL instead (set EMAIL_USE_SSL=true).
+EMAIL_USE_SSL = _mail_setting('EMAIL_USE_SSL', 'false').lower() == 'true'
+EMAIL_USE_TLS = not EMAIL_USE_SSL and _mail_setting('EMAIL_USE_TLS', 'true').lower() != 'false'
+EMAIL_TIMEOUT = 10  # seconds; a dead mail server must not hang anything for long
+EMAIL_BACKEND = _mail_setting(
+    'EMAIL_BACKEND',
+    'django.core.mail.backends.smtp.EmailBackend' if EMAIL_HOST else 'django.core.mail.backends.console.EmailBackend',
 )
-DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL') or _env.get(
-    'DEFAULT_FROM_EMAIL', 'Verichain <no-reply@verichain.local>'
+# Most mail services only allow sending "from" the account you log in with.
+DEFAULT_FROM_EMAIL = _mail_setting(
+    'DEFAULT_FROM_EMAIL',
+    f'Verichain <{EMAIL_HOST_USER}>' if '@' in EMAIL_HOST_USER else 'Verichain <no-reply@verichain.local>',
 )
+# Send alert emails in the background, so a slow mail server never slows down a
+# registration. (Tests send immediately, so they can check the result.)
+EMAIL_IN_BACKGROUND = 'test' not in sys.argv
 # Used for links inside emails.
 FRONTEND_URL = os.environ.get('FRONTEND_URL') or _env.get('FRONTEND_URL', 'http://localhost:5173')
 

@@ -6,16 +6,17 @@ Tell dataset owners when something happens that concerns them:
 Who is told: the owner of the dataset the version is based on, and the owner of
 v1 (the root of the family) if that is someone else. Nobody is told about
 their own versions. Each person gets an in-app alert (Alert row) and an email.
-An email problem never breaks a registration.
+An email problem never breaks a registration. Emails go out in the background.
 """
 
 import logging
+import threading
 
 from django.conf import settings
-from django.core.mail import send_mail
+from django.db import connection, transaction
 from django.utils import timezone
 
-from . import similarity
+from . import mailing, similarity
 from .models import Alert
 
 logger = logging.getLogger(__name__)
@@ -51,21 +52,26 @@ def notify_new_version(new_dataset, parent, root, hashes, registrant) -> None:
 
 
 def _send_email(alert, owner, original, new_dataset, registrant, pct) -> None:
-    who = display_name(registrant)
-    body = (
-        f"Hello {owner.full_name or 'researcher'},\n\n"
-        f"{who} registered \"{new_dataset.name}\" as a new version of your dataset "
-        f"\"{original.name}\". The two files share {pct}% of their rows.\n\n"
-        f"You can see it in your notifications and on your profile:\n"
-        f"{settings.FRONTEND_URL}/profile\n\n"
-        f"Verichain"
+    _deliver(
+        alert,
+        mailing.Mail(
+            subject=f"New version of your dataset \"{original.name}\"",
+            heading="A new version of your dataset",
+            paragraphs=[
+                f"Hello {owner.full_name or 'researcher'},",
+                f"{display_name(registrant)} registered a new version that is based on your dataset.",
+            ],
+            facts=[
+                ("Your dataset", original.name),
+                ("New version", new_dataset.name),
+                ("Registered by", display_name(registrant)),
+                ("Rows in common", f"{float(pct):g}%"),
+            ],
+            button=("See it on your profile", f"{settings.FRONTEND_URL}/profile"),
+            note="You can also find it in your notifications.",
+        ),
+        owner.email,
     )
-    try:
-        send_mail(f"New version of your dataset \"{original.name}\"", body, None, [owner.email])
-        alert.emailed_at = timezone.now()
-        alert.save(update_fields=["emailed_at"])
-    except Exception:
-        logger.exception("Could not email alert %s", alert.id)
 
 
 def notify_original_status(original, revoked: bool, actor) -> None:
@@ -93,23 +99,45 @@ def notify_original_status(original, revoked: bool, actor) -> None:
 
 
 def _send_status_email(alert, owner, original, version, revoked) -> None:
+    facts = [("Original", original.name), ("Your version", version.name)]
     if revoked:
         subject = f"The original of your dataset \"{version.name}\" was revoked"
-        what = f"The owner has revoked \"{original.name}\", the original your version \"{version.name}\" is based on."
-        reason = f" Reason given: {original.revoke_reason}" if original.revoke_reason else ""
+        heading = "The original was revoked"
+        what = f"The owner has revoked \"{original.name}\", the original that your version is based on."
+        if original.revoke_reason:
+            facts.append(("Reason", original.revoke_reason))
     else:
         subject = f"The original of your dataset \"{version.name}\" is active again"
-        what = f"The owner has reinstated \"{original.name}\", the original your version \"{version.name}\" is based on."
-        reason = ""
-    body = (
-        f"Hello {owner.full_name or 'researcher'},\n\n{what}{reason}\n\n"
-        f"Your own dataset is not affected.\n"
-        f"You can see it in your notifications and on your profile:\n"
-        f"{settings.FRONTEND_URL}/profile\n\nVerichain"
+        heading = "The original is active again"
+        what = f"The owner has reinstated \"{original.name}\", the original that your version is based on."
+    _deliver(
+        alert,
+        mailing.Mail(
+            subject=subject,
+            heading=heading,
+            paragraphs=[f"Hello {owner.full_name or 'researcher'},", what, "Your own dataset is not affected."],
+            facts=facts,
+            button=("See it on your profile", f"{settings.FRONTEND_URL}/profile"),
+            note="You can also find it in your notifications.",
+        ),
+        owner.email,
     )
+
+
+def _deliver(alert, mail: mailing.Mail, to: str) -> None:
+    """Email an alert. In the background (after the database save is final) unless told otherwise."""
+    if settings.EMAIL_IN_BACKGROUND:
+        transaction.on_commit(lambda: threading.Thread(target=_send, args=(alert.id, mail, to), daemon=True).start())
+    else:
+        _send(alert.id, mail, to)
+
+
+def _send(alert_id, mail: mailing.Mail, to: str) -> None:
     try:
-        send_mail(subject, body, None, [owner.email])
-        alert.emailed_at = timezone.now()
-        alert.save(update_fields=["emailed_at"])
+        mailing.build(mail, to).send()
+        Alert.objects.filter(id=alert_id).update(emailed_at=timezone.now())
     except Exception:
-        logger.exception("Could not email alert %s", alert.id)
+        logger.exception("Could not email alert %s", alert_id)
+    finally:
+        if threading.current_thread() is not threading.main_thread():
+            connection.close()  # a background thread has its own database connection
